@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Elemental RPG Web Game</title>
+    <link rel="stylesheet" href="./style.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+    <div id="game-container"></div>
+
+    <div id="ui-layer">
+        <!-- Character Selection -->
+        <div id="character-selection">
+            <button class="char-btn active" data-char="0">Bulakdat (Fire)</button>
+            <button class="char-btn" data-char="1">Coring (Water)</button>
+            <button class="char-btn" data-char="2">Kolungo (Earth)</button>
+            <button class="char-btn" data-char="3">Tipaklong (Air)</button>
+        </div>
+
+        <!-- Jump Button (with mana gauge) -->
+        <div id="jump-zone">
+            <button id="btn-jump">
+                <div class="mana-fill" id="mana-fill"></div>
+                <span>&#8657;</span><small>Jump</small>
+            </button>
+        </div>
+
+        <!-- Virtual Joystick -->
+        <div id="joystick-zone">
+            <div id="joystick-base">
+                <div id="joystick-stick"></div>
+            </div>
+        </div>
+
+        <!-- MOBA Style Action Buttons with Cooldown Overlays -->
+        <div id="action-zone">
+            <button class="action-btn" id="btn-skill1">
+                <span>1</span><small>Stun</small>
+                <div class="cooldown-overlay" id="cd-1"></div>
+            </button>
+            <button class="action-btn" id="btn-skill2">
+                <span>2</span><small>AoE</small>
+                <div class="cooldown-overlay" id="cd-2"></div>
+            </button>
+            <button class="action-btn" id="btn-skill3">
+                <span>3</span><small>Unique</small>
+                <div class="cooldown-overlay" id="cd-3"></div>
+            </button>
+            <button class="action-btn" id="btn-skill4">
+                <span>4</span><small>ULT</small>
+                <div class="cooldown-overlay" id="cd-4"></div>
+            </button>
+        </div>
+    </div>
+
+    <script src="./app.js"></script>
+</body>
+</html>
