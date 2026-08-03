@@ -1,16 +1,34 @@
+#debug-overlay {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    max-height: 40vh;
+    overflow-y: auto;
+    background: rgba(20, 0, 0, 0.9);
+    color: #ff6b6b;
+    font-family: monospace;
+    font-size: 12px;
+    padding: 10px;
+    z-index: 9999;
+    pointer-events: none;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
 * {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
-    user-select: none;
-    -webkit-user-select: none;
-    touch-action: none; 
 }
 
 body {
     overflow: hidden;
     background-color: #111;
     font-family: sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 #game-container, #ui-layer {
@@ -19,9 +37,11 @@ body {
     left: 0;
     width: 100vw;
     height: 100vh;
+    display: block;
+    outline: none;
 }
 
-#game-container { z-index: 1; }
+#game-container { z-index: 1; touch-action: none; }
 #ui-layer { z-index: 10; pointer-events: none; }
 
 #btn-settings {
@@ -37,6 +57,7 @@ body {
     font-size: 20px;
     pointer-events: auto;
     z-index: 30;
+    cursor: pointer;
 }
 
 #btn-edit-done {
@@ -53,6 +74,7 @@ body {
     font-size: 15px;
     pointer-events: auto;
     z-index: 30;
+    cursor: pointer;
 }
 
 #edit-hint {
@@ -71,10 +93,113 @@ body {
     z-index: 30;
 }
 
+/* Health Bar HUD */
+#hud-hp-container {
+    position: absolute;
+    top: 10px;
+    left: 70px;
+    width: 180px;
+    background: rgba(0, 0, 0, 0.6);
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    pointer-events: auto;
+    z-index: 20;
+}
+#hp-label {
+    color: #fff;
+    font-size: 12px;
+    font-weight: bold;
+    margin-bottom: 4px;
+}
+#hp-bar-bg {
+    width: 100%;
+    height: 12px;
+    background: #444;
+    border-radius: 6px;
+    overflow: hidden;
+}
+#hp-bar-fill {
+    width: 100%;
+    height: 100%;
+    background: #ff3333;
+    transition: width 0.2s ease;
+}
+
+/* Multiplayer ID Box */
+#multiplayer-zone {
+    position: absolute;
+    top: 65px;
+    left: 10px;
+    background: rgba(0, 0, 0, 0.65);
+    color: white;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    font-size: 12px;
+    pointer-events: auto;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+#join-box { display: flex; gap: 5px; }
+#target-peer-id {
+    width: 120px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    border: 1px solid #666;
+    background: #222;
+    color: #fff;
+    font-size: 11px;
+}
+#btn-connect {
+    padding: 4px 8px;
+    background: #0088ff;
+    border: none;
+    color: white;
+    border-radius: 4px;
+    font-weight: bold;
+    cursor: pointer;
+}
+#connection-status { font-size: 11px; color: #ffca28; }
+
+/* Modal for World Host Acceptance */
+.modal-hidden { display: none !important; }
+#join-request-modal {
+    position: fixed;
+    top: 0; left: 0; width: 100vw; height: 100vh;
+    background: rgba(0, 0, 0, 0.7);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 1000;
+    pointer-events: auto;
+}
+.modal-content {
+    background: #222;
+    color: white;
+    padding: 20px;
+    border-radius: 12px;
+    text-align: center;
+    border: 2px solid gold;
+}
+.modal-buttons { margin-top: 15px; display: flex; justify-content: center; gap: 15px; }
+.modal-buttons button {
+    padding: 8px 18px;
+    border-radius: 6px;
+    border: none;
+    font-weight: bold;
+    cursor: pointer;
+}
+#btn-accept-join { background: #4caf50; color: white; }
+#btn-decline-join { background: #f44336; color: white; }
+
 body.edit-mode #joystick-zone,
 body.edit-mode #jump-zone,
 body.edit-mode #action-zone,
-body.edit-mode #character-selection {
+body.edit-mode #character-selection,
+body.edit-mode #multiplayer-zone {
     outline: 3px dashed #00e5ff;
     outline-offset: 6px;
     cursor: move;
@@ -113,6 +238,7 @@ body.edit-mode #character-selection {
     width: 90px;
     height: 90px;
     pointer-events: auto;
+    touch-action: none;
 }
 
 #btn-jump {
@@ -129,6 +255,7 @@ body.edit-mode #character-selection {
     justify-content: center;
     align-items: center;
     overflow: hidden;
+    cursor: pointer;
 }
 
 #btn-jump span { position: relative; z-index: 1; font-size: 22px; line-height: 1; }
@@ -139,13 +266,12 @@ body.edit-mode #character-selection {
     opacity: 0.6;
 }
 
-/* Mana Gauge - fills the button from the bottom like liquid */
 .mana-fill {
     position: absolute;
     bottom: 0;
     left: 0;
     width: 100%;
-    height: 100%; /* controlled dynamically via JS */
+    height: 100%;
     background: linear-gradient(to top, #0091ea, #00e5ff);
     opacity: 0.55;
     transition: height 0.15s linear;
@@ -160,6 +286,7 @@ body.edit-mode #character-selection {
     width: 150px;
     height: 150px;
     pointer-events: auto;
+    touch-action: none;
 }
 
 #joystick-base {
@@ -191,6 +318,7 @@ body.edit-mode #character-selection {
     grid-template-columns: 1fr 1fr;
     gap: 10px;
     pointer-events: auto;
+    touch-action: none;
 }
 
 .action-btn {
@@ -207,13 +335,13 @@ body.edit-mode #character-selection {
     justify-content: center;
     align-items: center;
     overflow: hidden;
+    cursor: pointer;
 }
 
 .action-btn small { font-size: 10px; font-weight: normal; color: #ccc; }
 .action-btn:active { background: rgba(255, 255, 255, 0.5); transform: scale(0.95); }
 .action-btn.enhanced { border-color: gold; box-shadow: 0 0 15px gold; }
 
-/* Cooldown Timer Overlay Centered */
 .cooldown-overlay {
     position: absolute;
     top: 0;
@@ -224,7 +352,7 @@ body.edit-mode #character-selection {
     color: gold;
     font-size: 24px;
     font-weight: bold;
-    display: none; /* Shown dynamically via JS */
+    display: none;
     justify-content: center;
     align-items: center;
     border-radius: 50%;

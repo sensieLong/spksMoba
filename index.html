@@ -5,16 +5,50 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Elemental RPG Web Game</title>
     <link rel="stylesheet" href="./style.css">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    
+    <!-- Babylon.js Main & GLTF Loader CDN -->
+    <script src="https://cdn.babylonjs.com/babylon.js"></script>
+    <script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
+    
+    <!-- PeerJS for WebRTC Unique ID World Host/Join -->
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
-    <div id="game-container"></div>
+    <canvas id="game-container"></canvas>
 
     <div id="ui-layer">
         <!-- Settings / Edit Layout -->
         <button id="btn-settings" title="Edit Layout">&#9881;</button>
         <button id="btn-edit-done">Done</button>
         <div id="edit-hint">Drag any control to reposition, then tap Done</div>
+
+        <!-- Health Bar HUD (10 HP System) -->
+        <div id="hud-hp-container">
+            <div id="hp-label">HP: <span id="hp-text">10 / 10</span></div>
+            <div id="hp-bar-bg"><div id="hp-bar-fill"></div></div>
+        </div>
+
+        <!-- Multiplayer / PeerJS Host & Join World UI -->
+        <div id="multiplayer-zone">
+            <div id="my-peer-id-box">Your ID: <strong id="my-peer-id">Generating...</strong></div>
+            <div id="join-box">
+                <input type="text" id="target-peer-id" placeholder="Enter Host User ID">
+                <button id="btn-connect">Join World</button>
+            </div>
+            <div id="connection-status">Offline (Single Player)</div>
+        </div>
+
+        <!-- Join Request Modal for Host -->
+        <div id="join-request-modal" class="modal-hidden">
+            <div class="modal-content">
+                <h3>World Join Request</h3>
+                <p><span id="requester-id">An opponent</span> wants to join your world!</p>
+                <div class="modal-buttons">
+                    <button id="btn-accept-join">Accept</button>
+                    <button id="btn-decline-join">Decline</button>
+                </div>
+            </div>
+        </div>
 
         <!-- Character Selection -->
         <div id="character-selection">
@@ -39,7 +73,7 @@
             </div>
         </div>
 
-        <!-- MOBA Style Action Buttons with Cooldown Overlays -->
+        <!-- MOBA Style Action Buttons -->
         <div id="action-zone">
             <button class="action-btn" id="btn-skill1">
                 <span>1</span><small>Stun</small>
