@@ -598,7 +598,8 @@ function damageDestructible(obj, damage = 1, broadcast = true, excludePeerId = n
 // --- 4. CHARACTERS & FLOATING HP BARS ---
 const characters = [
     { name: 'Bulakdat', element: 'Fire', color: 0xff3333, weapon: 'sword' }, { name: 'Coring', element: 'Water', color: 0x3366ff, weapon: 'staff' },
-    { name: 'Kolungo', element: 'Earth', color: 0x8B4513, weapon: 'hammer' }, { name: 'Tipaklong', element: 'Air', color: 0xeeeeee, weapon: 'daggers' }
+    { name: 'Kolungo', element: 'Earth', color: 0x8B4513, weapon: 'hammer' }, { name: 'Tipaklong', element: 'Air', color: 0xeeeeee, weapon: 'daggers' },
+    { name: 'Blacksmith', element: 'Steel', color: 0xaaaaaa, weapon: null, isGLB: true, glbFile: 'Blacksmith_walk.glb' }
 ];
 
 let activeCharIndex = 0; let playerMesh; let playerHP = 10; const MAX_HP = 10;
@@ -633,6 +634,58 @@ function attachWeapon(rightArmPivot, leftArmPivot, weaponType, shadowList) {
     else if (weaponType === 'daggers') { [rightArmPivot, leftArmPivot].forEach(pivot => { const dagger = BABYLON.MeshBuilder.CreateBox('d', { width: 0.05, height: 0.35, depth: 0.02 }, scene); dagger.material = steelMat; dagger.position.set(0, -0.65, 0.03); dagger.parent = pivot; shadowList.push(dagger); }); }
 }
 
+// --- Experimental: load a custom GLB character (Blacksmith_walk.glb) with its own baked-in walk animation ---
+let blacksmithTemplate = null; // { root, walkAnim } once loaded
+let blacksmithLoadPromise = null;
+function loadBlacksmithGLB() {
+    if (blacksmithLoadPromise) return blacksmithLoadPromise;
+    blacksmithLoadPromise = BABYLON.SceneLoader.ImportMeshAsync("", "objects/", "Blacksmith_walk.glb", scene).then(result => {
+        const root = new BABYLON.TransformNode('blacksmithRoot', scene);
+        const meshList = result.meshes.filter(m => m.getTotalVertices && m.getTotalVertices() > 0);
+        result.meshes.forEach(m => { if (m.parent === null) m.parent = root; });
+        meshList.forEach(m => { shadowGenerator.addShadowCaster(m); m.receiveShadows = true; });
+
+        function computeWorldBounds() {
+            let min = null, max = null;
+            meshList.forEach(m => {
+                m.computeWorldMatrix(true);
+                const info = m.getBoundingInfo();
+                const bMin = info.boundingBox.minimumWorld, bMax = info.boundingBox.maximumWorld;
+                min = min ? BABYLON.Vector3.Minimize(min, bMin) : bMin.clone();
+                max = max ? BABYLON.Vector3.Maximize(max, bMax) : bMax.clone();
+            });
+            return { min, max };
+        }
+
+        // Auto-scale/reposition so it's roughly the same size as the other characters, feet on the ground
+        if (meshList.length > 0) {
+            const bounds = computeWorldBounds();
+            const rawHeight = bounds.max.y - bounds.min.y;
+            if (rawHeight > 0.01) {
+                const targetHeight = 1.9; // roughly matches the procedural characters' head-to-feet height
+                const scaleFactor = targetHeight / rawHeight;
+                result.meshes.forEach(m => { if (m.parent === root) m.scaling.scaleInPlace(scaleFactor); });
+                const rescaledBounds = computeWorldBounds();
+                result.meshes.forEach(m => { if (m.parent === root) m.position.y -= rescaledBounds.min.y; });
+            }
+        }
+
+        const walkAnim = result.animationGroups.find(g => /walk/i.test(g.name)) || result.animationGroups[0] || null;
+        if (walkAnim) walkAnim.stop();
+        root.metadata = { isGLB: true, walkAnim, gestureState: null, charIndex: 4 };
+        createFloatingHPBar(root); // create once here; reused across every future selection of this character
+        root.setEnabled(false);
+        blacksmithTemplate = { root, walkAnim };
+        return blacksmithTemplate;
+    }).catch(err => {
+        console.warn('Blacksmith_walk.glb failed to load - falling back to a procedural character instead.', err);
+        blacksmithTemplate = false; // false = "tried and failed", distinct from null = "not tried yet"
+        return null;
+    });
+    return blacksmithLoadPromise;
+}
+loadBlacksmithGLB(); // kick off the load early so it's likely ready by the time the player picks it
+
 function buildCharacterModel(charIndex) {
     const character = characters[charIndex]; const root = new BABYLON.TransformNode('hero', scene);
     const bodyMat = makeStandardMaterial('bodyMat', hexToColor3(character.color)); const armorMat = makeStandardMaterial('armorMat', hexToColor3(character.color).scale(0.55));
@@ -648,8 +701,34 @@ function buildCharacterModel(charIndex) {
     createFloatingHPBar(root); return root;
 }
 
+function releasePlayerMesh(mesh) {
+    if (!mesh) return;
+    if (mesh.metadata && mesh.metadata.isGLB) {
+        mesh.setEnabled(false);
+        if (mesh.metadata.walkAnim) mesh.metadata.walkAnim.stop();
+    } else {
+        mesh.dispose();
+    }
+}
+
 function loadCharacter(index) {
-    let oldPos = getSpawnPoint(); if (playerMesh) { oldPos = playerMesh.position.clone(); playerMesh.dispose(); }
+    const character = characters[index];
+    if (character.isGLB) {
+        loadBlacksmithGLB().then(template => {
+            if (!template) { alert("Blacksmith model failed to load (check /objects/Blacksmith_walk.glb) - staying on your current character."); return; }
+            let oldPos = getSpawnPoint(); if (playerMesh) oldPos = playerMesh.position.clone();
+            releasePlayerMesh(playerMesh);
+            playerMesh = template.root;
+            playerMesh.setEnabled(true);
+            playerMesh.position.copyFrom(oldPos);
+            playerMesh.metadata.gestureState = null;
+            activeCharIndex = index; updateFloatingHPBar(playerMesh, playerHP);
+            document.querySelectorAll('.char-btn').forEach(btn => btn.classList.remove('active')); document.querySelector(`.char-btn[data-char="${index}"]`).classList.add('active');
+        });
+        return;
+    }
+    let oldPos = getSpawnPoint(); if (playerMesh) oldPos = playerMesh.position.clone();
+    releasePlayerMesh(playerMesh);
     playerMesh = buildCharacterModel(index); playerMesh.position.copyFrom(oldPos); activeCharIndex = index; updateFloatingHPBar(playerMesh, playerHP);
     document.querySelectorAll('.char-btn').forEach(btn => btn.classList.remove('active')); document.querySelector(`.char-btn[data-char="${index}"]`).classList.add('active');
 }
@@ -1057,6 +1136,14 @@ const speed = 15; const camDistance = 15; const CHEST_HEIGHT = 1.3; // speed is 
 
 function animateCharacter(mesh, isMovingLocal, gestureData, delta) {
     if (!mesh) return;
+    if (mesh.metadata && mesh.metadata.isGLB) {
+        const anim = mesh.metadata.walkAnim;
+        if (anim) {
+            if (isMovingLocal && !anim.isPlaying) anim.start(true);
+            else if (!isMovingLocal && anim.isPlaying) anim.stop();
+        }
+        return;
+    }
     if (isMovingLocal) mesh.metadata.walkCycle += 15 * delta; else mesh.metadata.walkCycle = 0;
     let cycle = mesh.metadata.walkCycle;
     let leftArmRot = Math.sin(cycle) * 0.6; let rightArmRot = -Math.sin(cycle) * 0.6; let leftLegRot = -Math.sin(cycle) * 0.6; let rightLegRot = Math.sin(cycle) * 0.6;
@@ -1194,7 +1281,8 @@ scene.registerBeforeRender(() => {
     const targetCamZ = playerMesh.position.z - Math.cos(cameraAngleH) * Math.cos(cameraAngleV) * camDistance;
     const targetCamY = playerMesh.position.y + CHEST_HEIGHT + Math.sin(cameraAngleV) * camDistance;
 
-    camera.position = BABYLON.Vector3.Lerp(camera.position, new BABYLON.Vector3(targetCamX, targetCamY, targetCamZ), 0.1);
+    const camLerpT = 1 - Math.exp(-8 * delta); // exponential smoothing: same "feel" at any framerate/frame-timing, no jitter
+    camera.position = BABYLON.Vector3.Lerp(camera.position, new BABYLON.Vector3(targetCamX, targetCamY, targetCamZ), camLerpT);
     camera.setTarget(new BABYLON.Vector3(playerMesh.position.x, playerMesh.position.y + CHEST_HEIGHT, playerMesh.position.z));
 });
 
