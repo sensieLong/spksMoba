@@ -181,23 +181,42 @@ bushMat.useAlphaFromDiffuseTexture = true;
 bushMat.backFaceCulling = false; // visible from both sides since it's a thin leaf card
 bushMat.specularColor = new BABYLON.Color3(0, 0, 0);
 
-let baseTree = null;
+let treeTemplates = []; // hidden root TransformNodes for each loaded tree GLB variant
 
-async function loadMergedMesh(filename) {
+async function loadTreeVariant(filename) {
     try {
         const result = await BABYLON.SceneLoader.ImportMeshAsync("", "objects/", filename, scene);
-        const meshes = result.meshes.filter(m => m.geometry);
-        if (meshes.length > 0) {
-            const merged = BABYLON.Mesh.MergeMeshes(meshes, true, true, undefined, false, true);
-            if (merged) {
-                merged.isVisible = false;
-                return merged;
-            }
+        const root = new BABYLON.TransformNode(filename + '_root', scene);
+        const meshList = result.meshes.filter(m => m.getTotalVertices && m.getTotalVertices() > 0);
+        result.meshes.forEach(m => { if (m.parent === null) m.parent = root; });
+        if (meshList.length === 0) { root.dispose(); return null; }
+
+        function computeWorldBounds() {
+            let min = null, max = null;
+            meshList.forEach(m => {
+                m.computeWorldMatrix(true);
+                const info = m.getBoundingInfo();
+                const bMin = info.boundingBox.minimumWorld, bMax = info.boundingBox.maximumWorld;
+                min = min ? BABYLON.Vector3.Minimize(min, bMin) : bMin.clone();
+                max = max ? BABYLON.Vector3.Maximize(max, bMax) : bMax.clone();
+            });
+            return { min, max };
         }
+        const bounds = computeWorldBounds();
+        const rawHeight = bounds.max.y - bounds.min.y;
+        if (rawHeight > 0.01) {
+            const targetHeight = 6; // roughly matches the old procedural tree's height
+            const scaleFactor = targetHeight / rawHeight;
+            result.meshes.forEach(m => { if (m.parent === root) m.scaling.scaleInPlace(scaleFactor); });
+            const rescaled = computeWorldBounds();
+            result.meshes.forEach(m => { if (m.parent === root) m.position.y -= rescaled.min.y; });
+        }
+        root.setEnabled(false);
+        return root;
     } catch (e) {
-        console.warn(`Could not load ${filename}, using primitive placeholders instead.`, e);
+        console.warn(`Could not load ${filename}, it won't be used as a tree variant.`, e);
+        return null;
     }
-    return null;
 }
 
 function spawnTree(id, x, z) {
@@ -208,14 +227,14 @@ function spawnTree(id, x, z) {
     treeGroup.scaling.set(scale, scale, scale);
 
     const treeMeshes = [];
-    if (baseTree) {
-        const clone = baseTree.clone("treeClone_" + id);
-        clone.isVisible = true;
-        clone.material = trunkMat; // apply treeBody.jpg shading
+    if (treeTemplates.length > 0) {
+        const template = treeTemplates[Math.floor(prng() * treeTemplates.length)];
+        const clone = template.clone("treeClone_" + id, treeGroup); // TransformNode.clone recursively clones the whole hierarchy
+        clone.setEnabled(true);
         clone.rotation.y = prng() * Math.PI * 2;
-        clone.parent = treeGroup;
-        shadowGenerator.addShadowCaster(clone);
-        treeMeshes.push(clone);
+        const childMeshes = clone.getChildMeshes();
+        childMeshes.forEach(m => shadowGenerator.addShadowCaster(m));
+        treeMeshes.push(...(childMeshes.length > 0 ? childMeshes : [clone]));
     } else {
         const trunk = BABYLON.MeshBuilder.CreateCylinder('trunk', { height: 2.6, diameterTop: 0.5, diameterBottom: 0.75 }, scene);
         trunk.position.y = 1.3; trunk.material = trunkMat; trunk.parent = treeGroup; shadowGenerator.addShadowCaster(trunk);
@@ -332,7 +351,8 @@ function spawnHouse(id, x, z) {
 }
 
 async function initEnvironment() {
-    baseTree = await loadMergedMesh("tree.obj");
+    const loadedTrees = await Promise.all([loadTreeVariant("sakura.glb"), loadTreeVariant("old_tree.glb")]);
+    treeTemplates = loadedTrees.filter(t => t !== null);
 
     let objectCounter = 0;
     for (let i = 0; i < 260; i++) {
@@ -599,7 +619,8 @@ function damageDestructible(obj, damage = 1, broadcast = true, excludePeerId = n
 const characters = [
     { name: 'Bulakdat', element: 'Fire', color: 0xff3333, weapon: 'sword' }, { name: 'Coring', element: 'Water', color: 0x3366ff, weapon: 'staff' },
     { name: 'Kolungo', element: 'Earth', color: 0x8B4513, weapon: 'hammer' }, { name: 'Tipaklong', element: 'Air', color: 0xeeeeee, weapon: 'daggers' },
-    { name: 'Blacksmith', element: 'Steel', color: 0xaaaaaa, weapon: null, isGLB: true, glbFile: 'Blacksmith_walk.glb' }
+    { name: 'Blacksmith', element: 'Steel', color: 0xaaaaaa, weapon: null, isGLB: true, glbFile: 'Blacksmith_walk.glb' },
+    { name: 'Nerd', element: 'Steel', color: 0xaaaaaa, weapon: null, isGLB: true, glbFile: 'nerd_walk.glb' }
 ];
 
 let activeCharIndex = 0; let playerMesh; let playerHP = 10; const MAX_HP = 10;
@@ -634,13 +655,13 @@ function attachWeapon(rightArmPivot, leftArmPivot, weaponType, shadowList) {
     else if (weaponType === 'daggers') { [rightArmPivot, leftArmPivot].forEach(pivot => { const dagger = BABYLON.MeshBuilder.CreateBox('d', { width: 0.05, height: 0.35, depth: 0.02 }, scene); dagger.material = steelMat; dagger.position.set(0, -0.65, 0.03); dagger.parent = pivot; shadowList.push(dagger); }); }
 }
 
-// --- Experimental: load a custom GLB character (Blacksmith_walk.glb) with its own baked-in walk animation ---
-let blacksmithTemplate = null; // { root, walkAnim } once loaded
-let blacksmithLoadPromise = null;
-function loadBlacksmithGLB() {
-    if (blacksmithLoadPromise) return blacksmithLoadPromise;
-    blacksmithLoadPromise = BABYLON.SceneLoader.ImportMeshAsync("", "objects/", "Blacksmith_walk.glb", scene).then(result => {
-        const root = new BABYLON.TransformNode('blacksmithRoot', scene);
+// --- Experimental: load custom GLB characters, each with their own baked-in walk animation ---
+const glbTemplates = {}; // filename -> { root, walkAnim, gestureAnims } once loaded
+const glbLoadPromises = {}; // filename -> in-flight/completed promise
+function loadGLBCharacter(filename, charIndex) {
+    if (glbLoadPromises[filename]) return glbLoadPromises[filename];
+    glbLoadPromises[filename] = BABYLON.SceneLoader.ImportMeshAsync("", "objects/", filename, scene).then(result => {
+        const root = new BABYLON.TransformNode(filename + '_root', scene);
         const meshList = result.meshes.filter(m => m.getTotalVertices && m.getTotalVertices() > 0);
         result.meshes.forEach(m => { if (m.parent === null) m.parent = root; });
         meshList.forEach(m => { shadowGenerator.addShadowCaster(m); m.receiveShadows = true; });
@@ -672,19 +693,29 @@ function loadBlacksmithGLB() {
 
         const walkAnim = result.animationGroups.find(g => /walk/i.test(g.name)) || result.animationGroups[0] || null;
         if (walkAnim) walkAnim.stop();
-        root.metadata = { isGLB: true, walkAnim, gestureState: null, charIndex: 4 };
+        // Best-effort search for any baked-in gesture/attack animation - most single-clip exports won't have one,
+        // in which case animateCharacter() falls back to a procedural lean/flourish instead.
+        const gestureAnims = {
+            punch: result.animationGroups.find(g => /punch|attack|melee|slash|hit/i.test(g.name)) || null,
+            raise: result.animationGroups.find(g => /cast|magic|raise|spell|throw|skill/i.test(g.name)) || null
+        };
+        Object.values(gestureAnims).forEach(g => { if (g) g.stop(); });
+
+        root.metadata = { isGLB: true, walkAnim, gestureAnims, activeGestureAnim: null, gestureState: null, charIndex };
         createFloatingHPBar(root); // create once here; reused across every future selection of this character
         root.setEnabled(false);
-        blacksmithTemplate = { root, walkAnim };
-        return blacksmithTemplate;
+        const template = { root, walkAnim, gestureAnims };
+        glbTemplates[filename] = template;
+        return template;
     }).catch(err => {
-        console.warn('Blacksmith_walk.glb failed to load - falling back to a procedural character instead.', err);
-        blacksmithTemplate = false; // false = "tried and failed", distinct from null = "not tried yet"
+        console.warn(filename + ' failed to load - falling back to a procedural character instead.', err);
+        glbTemplates[filename] = false; // false = "tried and failed", distinct from undefined = "not tried yet"
         return null;
     });
-    return blacksmithLoadPromise;
+    return glbLoadPromises[filename];
 }
-loadBlacksmithGLB(); // kick off the load early so it's likely ready by the time the player picks it
+loadGLBCharacter('Blacksmith_walk.glb', 4); // kick off the loads early so they're likely ready by the time the player picks them
+loadGLBCharacter('nerd_walk.glb', 5);
 
 function buildCharacterModel(charIndex) {
     const character = characters[charIndex]; const root = new BABYLON.TransformNode('hero', scene);
@@ -706,6 +737,8 @@ function releasePlayerMesh(mesh) {
     if (mesh.metadata && mesh.metadata.isGLB) {
         mesh.setEnabled(false);
         if (mesh.metadata.walkAnim) mesh.metadata.walkAnim.stop();
+        if (mesh.metadata.activeGestureAnim) { mesh.metadata.activeGestureAnim.stop(); mesh.metadata.activeGestureAnim = null; }
+        mesh.rotation.x = 0;
     } else {
         mesh.dispose();
     }
@@ -714,14 +747,16 @@ function releasePlayerMesh(mesh) {
 function loadCharacter(index) {
     const character = characters[index];
     if (character.isGLB) {
-        loadBlacksmithGLB().then(template => {
-            if (!template) { alert("Blacksmith model failed to load (check /objects/Blacksmith_walk.glb) - staying on your current character."); return; }
+        loadGLBCharacter(character.glbFile, index).then(template => {
+            if (!template) { alert(character.name + " model failed to load (check /objects/" + character.glbFile + ") - staying on your current character."); return; }
             let oldPos = getSpawnPoint(); if (playerMesh) oldPos = playerMesh.position.clone();
             releasePlayerMesh(playerMesh);
             playerMesh = template.root;
             playerMesh.setEnabled(true);
             playerMesh.position.copyFrom(oldPos);
+            playerMesh.rotation.x = 0;
             playerMesh.metadata.gestureState = null;
+            playerMesh.metadata.activeGestureAnim = null;
             activeCharIndex = index; updateFloatingHPBar(playerMesh, playerHP);
             document.querySelectorAll('.char-btn').forEach(btn => btn.classList.remove('active')); document.querySelector(`.char-btn[data-char="${index}"]`).classList.add('active');
         });
@@ -1138,7 +1173,36 @@ function animateCharacter(mesh, isMovingLocal, gestureData, delta) {
     if (!mesh) return;
     if (mesh.metadata && mesh.metadata.isGLB) {
         const anim = mesh.metadata.walkAnim;
-        if (anim) {
+        let gestureAnimActive = false;
+
+        if (gestureData) {
+            const t = (performance.now() / 1000 - gestureData.startTime) / gestureData.duration;
+            if (t >= 1) {
+                // Clear the gesture so movement rotation (which is gated on gestureState being null) resumes
+                mesh.metadata.gestureState = null;
+                if (mesh.metadata.activeGestureAnim) { mesh.metadata.activeGestureAnim.stop(); mesh.metadata.activeGestureAnim = null; }
+                mesh.rotation.x = 0;
+            } else {
+                const matched = mesh.metadata.gestureAnims && mesh.metadata.gestureAnims[gestureData.type];
+                if (matched) {
+                    // The GLB actually has a matching baked-in animation (attack/cast/etc.) - play that
+                    gestureAnimActive = true;
+                    if (mesh.metadata.activeGestureAnim !== matched) {
+                        if (anim && anim.isPlaying) anim.stop();
+                        if (mesh.metadata.activeGestureAnim) mesh.metadata.activeGestureAnim.stop();
+                        matched.start(false, 1.0);
+                        mesh.metadata.activeGestureAnim = matched;
+                    }
+                } else {
+                    // No dedicated gesture animation in this model - fall back to a procedural windup/throw lean
+                    mesh.rotation.x = -Math.sin(t * Math.PI) * 0.45;
+                }
+            }
+        } else if (mesh.rotation.x !== 0) {
+            mesh.rotation.x = 0;
+        }
+
+        if (anim && !gestureAnimActive) {
             if (isMovingLocal && !anim.isPlaying) anim.start(true);
             else if (!isMovingLocal && anim.isPlaying) anim.stop();
         }
