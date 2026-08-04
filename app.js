@@ -27,7 +27,8 @@ function makeUnlitMaterial(name, color3, alpha = 1) { const mat = new BABYLON.St
 function makeStandardMaterial(name, color3, alpha = 1) { const mat = new BABYLON.StandardMaterial(name, scene); mat.diffuseColor = color3; mat.specularColor = new BABYLON.Color3(0.05, 0.05, 0.05); mat.alpha = alpha; return mat; }
 
 const oldHpUi = document.getElementById('hp-bar'); if(oldHpUi) oldHpUi.style.display = 'none';
-const GRAVITY = -0.02; const JUMP_FORCE = 0.42; const PLAYER_RADIUS = 0.6;
+const PLAYER_GRAVITY = -72; const JUMP_FORCE = 25.2; const PLAYER_RADIUS = 0.6; // gravity in units/sec^2, jump force in units/sec (scaled by delta at use sites)
+const DEBRIS_GRAVITY = -0.02; // kept frame-based on purpose - only cosmetic debris particles, unaffected by the movement fix
 
 // --- 2. DETERMINISTIC MAP GENERATION (SEED) ---
 let mapSeed = 12345;
@@ -40,7 +41,7 @@ const worldSize = 250;
 const mountainPeaks = [ { x: 75, z: 75, r: 45, h: 22 }, { x: -75, z: 75, r: 45, h: 19 }, { x: 75, z: -75, r: 45, h: 24 }, { x: -75, z: -75, r: 45, h: 20 } ];
 
 // --- STADIUM ARENA placement (fixed spot, clear of mountains/river) ---
-const STADIUM_CENTER = { x: 90, z: 20 };
+const STADIUM_CENTER = { x: 2, z: 60 };
 const STADIUM_ARENA_RADIUS = 22;      // 2x wider: the flat plaza/walkway floor surrounding the ring
 const STADIUM_TIER_COUNT = 4;         // rings of audience seating
 const STADIUM_TIER_DEPTH = 6.4;       // 2x wider: radial depth of each seating tier
@@ -338,6 +339,7 @@ async function initEnvironment() {
         const randX = (prng() - 0.5) * (worldSize - 20); const randZ = (prng() - 0.5) * (worldSize - 20);
         if (Math.abs(randX) < 15 && Math.abs(randZ) < 15) continue;
         if (Math.sqrt((randX - STADIUM_CENTER.x) ** 2 + (randZ - STADIUM_CENTER.z) ** 2) < STADIUM_EXCLUSION_RADIUS) continue;
+        if (Math.sqrt((randX - mountainPeaks[2].x) ** 2 + (randZ - mountainPeaks[2].z) ** 2) < 20) continue; // keep the spawn portal area clear
         let rng = prng();
         if(rng < 0.04) spawnHouse(objectCounter++, randX, randZ);
         else if(rng < 0.32) spawnTree(objectCounter++, randX, randZ);
@@ -468,6 +470,53 @@ function buildStadium() {
 }
 buildStadium();
 
+// --- SPAWN PORTAL: the player starts atop a mountain peak, stepping out of a glowing portal ---
+const SPAWN_MOUNTAIN = mountainPeaks[2]; // { x: 75, z: -75, r: 45, h: 24 } - the tallest peak
+const spawnDirRawX = 0 - SPAWN_MOUNTAIN.x; const spawnDirRawZ = 0 - SPAWN_MOUNTAIN.z; // face back toward the main map
+const spawnDirLen = Math.sqrt(spawnDirRawX * spawnDirRawX + spawnDirRawZ * spawnDirRawZ);
+const spawnDirX = spawnDirRawX / spawnDirLen; const spawnDirZ = spawnDirRawZ / spawnDirLen;
+
+function getSpawnPoint() {
+    const y = getTerrainHeight(SPAWN_MOUNTAIN.x, SPAWN_MOUNTAIN.z);
+    return new BABYLON.Vector3(SPAWN_MOUNTAIN.x + spawnDirX * 4, y, SPAWN_MOUNTAIN.z + spawnDirZ * 4);
+}
+
+const portalFrameMat = makeStandardMaterial('portalFrameMat', new BABYLON.Color3(0.12, 0.12, 0.15));
+const portalGlowMat = makeUnlitMaterial('portalGlowMat', new BABYLON.Color3(0.1, 0.7, 1), 0.85);
+portalGlowMat.backFaceCulling = false;
+
+function buildSpawnPortal() {
+    const py = getTerrainHeight(SPAWN_MOUNTAIN.x, SPAWN_MOUNTAIN.z);
+    const portalGroup = new BABYLON.TransformNode('spawnPortal', scene);
+    portalGroup.position.set(SPAWN_MOUNTAIN.x, py, SPAWN_MOUNTAIN.z);
+    portalGroup.rotation.y = Math.atan2(spawnDirX, spawnDirZ);
+
+    const pillarL = BABYLON.MeshBuilder.CreateBox('portalPillarL', { width: 0.5, height: 4.5, depth: 0.5 }, scene);
+    pillarL.position.set(-1.6, 2.25, 0); pillarL.material = portalFrameMat; pillarL.parent = portalGroup;
+    shadowGenerator.addShadowCaster(pillarL);
+    const pillarR = pillarL.clone('portalPillarR'); pillarR.position.x = 1.6; pillarR.parent = portalGroup;
+    shadowGenerator.addShadowCaster(pillarR);
+    const lintel = BABYLON.MeshBuilder.CreateBox('portalLintel', { width: 3.7, height: 0.5, depth: 0.5 }, scene);
+    lintel.position.set(0, 4.5, 0); lintel.material = portalFrameMat; lintel.parent = portalGroup;
+    shadowGenerator.addShadowCaster(lintel);
+
+    const glow = BABYLON.MeshBuilder.CreatePlane('portalGlow', { width: 2.9, height: 4 }, scene);
+    glow.position.set(0, 2.25, 0.02); glow.material = portalGlowMat; glow.parent = portalGroup;
+
+    const portalLight = new BABYLON.PointLight('portalLight', new BABYLON.Vector3(0, 2.25, 0.5), scene);
+    portalLight.diffuse = new BABYLON.Color3(0.2, 0.8, 1); portalLight.intensity = 0.9; portalLight.range = 14;
+    portalLight.parent = portalGroup;
+
+    // Gentle animated shimmer so the portal reads as "alive" rather than a static texture
+    scene.registerBeforeRender(() => {
+        const t = performance.now() / 500;
+        portalGlowMat.emissiveColor.set(0.08 + Math.sin(t) * 0.05, 0.55 + Math.sin(t * 1.3) * 0.25, 1);
+        glow.rotation.z = t * 0.15;
+    });
+    registerCullable(portalGroup, SPAWN_MOUNTAIN.x, SPAWN_MOUNTAIN.z);
+}
+buildSpawnPortal();
+
 // Crowd cheering animation - a constant gentle bob/stretch, always active regardless of proximity
 scene.registerBeforeRender(() => {
     const t = performance.now() / 1000;
@@ -536,7 +585,7 @@ function damageDestructible(obj, damage = 1, broadcast = true, excludePeerId = n
             visualEffects.push({
                 mesh: debris, life: 0, maxLife: 30 + Math.random() * 15,
                 update: function () {
-                    this.life++; vY += GRAVITY; this.mesh.position.addInPlace(new BABYLON.Vector3(vX, vY, vZ));
+                    this.life++; vY += DEBRIS_GRAVITY; this.mesh.position.addInPlace(new BABYLON.Vector3(vX, vY, vZ));
                     this.mesh.rotation.x += 0.1; this.mesh.rotation.y += 0.2; this.mesh.scaling.scaleInPlace(0.92); return this.life >= this.maxLife;
                 }
             });
@@ -600,11 +649,12 @@ function buildCharacterModel(charIndex) {
 }
 
 function loadCharacter(index) {
-    let oldPos = new BABYLON.Vector3(0, getTerrainHeight(0, 0), 0); if (playerMesh) { oldPos = playerMesh.position.clone(); playerMesh.dispose(); }
+    let oldPos = getSpawnPoint(); if (playerMesh) { oldPos = playerMesh.position.clone(); playerMesh.dispose(); }
     playerMesh = buildCharacterModel(index); playerMesh.position.copyFrom(oldPos); activeCharIndex = index; updateFloatingHPBar(playerMesh, playerHP);
     document.querySelectorAll('.char-btn').forEach(btn => btn.classList.remove('active')); document.querySelector(`.char-btn[data-char="${index}"]`).classList.add('active');
 }
 loadCharacter(0);
+playerMesh.rotation.y = Math.atan2(spawnDirX, spawnDirZ); // face away from the portal, looking down the mountain
 
 // --- AUDIO SYSTEM ---
 let audioCtx = null;
@@ -1003,7 +1053,7 @@ minimapContainer.addEventListener('click', (e) => {
 document.body.addEventListener('click', () => { if (minimapContainer.classList.contains('minimap-expanded')) minimapContainer.classList.remove('minimap-expanded'); });
 
 // --- 9. RENDER LOOP ---
-const speed = 0.25; const camDistance = 15; const CHEST_HEIGHT = 1.3;
+const speed = 15; const camDistance = 15; const CHEST_HEIGHT = 1.3; // speed is in units/second, scaled by delta below
 
 function animateCharacter(mesh, isMovingLocal, gestureData, delta) {
     if (!mesh) return;
@@ -1021,7 +1071,7 @@ function animateCharacter(mesh, isMovingLocal, gestureData, delta) {
 
 scene.registerBeforeRender(() => {
     if (!gameReady) return;
-    const delta = engine.getDeltaTime() / 1000;
+    const delta = frameDeltaSeconds;
     if (mana < MAX_MANA) { mana = Math.min(MAX_MANA, mana + MANA_REGEN_PER_SEC * delta); updateManaUI(); }
 
     let inHouse = false;
@@ -1059,7 +1109,7 @@ scene.registerBeforeRender(() => {
         const len = Math.sqrt(moveX * moveX + moveZ * moveZ);
         if (len > 0) {
             const normX = moveX / len; const normZ = moveZ / len;
-            const currentSpeed = speed * Math.min(1, Math.sqrt(dx * dx + dy * dy));
+            const currentSpeed = speed * delta * Math.min(1, Math.sqrt(dx * dx + dy * dy));
             let nextX = playerMesh.position.x + normX * currentSpeed; let nextZ = playerMesh.position.z + normZ * currentSpeed;
             
             for (const obj of destructibles) {
@@ -1073,13 +1123,18 @@ scene.registerBeforeRender(() => {
                 }
             }
 
-            // Stadium outer wall collision: solid everywhere except the entrance gap
-            const swx = nextX - STADIUM_CENTER.x; const swz = nextZ - STADIUM_CENTER.z;
-            const swDist = Math.sqrt(swx * swx + swz * swz);
+            // Stadium outer wall collision: solid everywhere except the entrance gap - but only relevant
+            // when the player is actually near the stadium already (otherwise this must never touch position)
+            const curSwx = playerMesh.position.x - STADIUM_CENTER.x; const curSwz = playerMesh.position.z - STADIUM_CENTER.z;
+            const curSwDist = Math.sqrt(curSwx * curSwx + curSwz * curSwz);
             const wallBoundary = STADIUM_OUTER_RADIUS - 0.6;
-            if (swDist > wallBoundary && !isInStadiumEntranceGap(Math.atan2(swz, swx))) {
-                const clampRatio = wallBoundary / swDist;
-                nextX = STADIUM_CENTER.x + swx * clampRatio; nextZ = STADIUM_CENTER.z + swz * clampRatio;
+            if (curSwDist < wallBoundary + 5) {
+                const swx = nextX - STADIUM_CENTER.x; const swz = nextZ - STADIUM_CENTER.z;
+                const swDist = Math.sqrt(swx * swx + swz * swz);
+                if (swDist > wallBoundary && !isInStadiumEntranceGap(Math.atan2(swz, swx))) {
+                    const clampRatio = wallBoundary / swDist;
+                    nextX = STADIUM_CENTER.x + swx * clampRatio; nextZ = STADIUM_CENTER.z + swz * clampRatio;
+                }
             }
 
             playerMesh.position.x = nextX; playerMesh.position.z = nextZ;
@@ -1124,7 +1179,7 @@ scene.registerBeforeRender(() => {
     }
 
     if (isJumping) {
-        velocityY += GRAVITY; playerMesh.position.y += velocityY;
+        velocityY += PLAYER_GRAVITY * delta; playerMesh.position.y += velocityY * delta;
         if (playerMesh.position.y <= standingGroundY) { playerMesh.position.y = standingGroundY; velocityY = 0; isJumping = false; }
     } else { playerMesh.position.y = standingGroundY; }
 
@@ -1166,11 +1221,18 @@ function checkGameReady() {
 requestAnimationFrame(checkGameReady);
 
 // FPS-capped render loop (Low=30 / Med=60 / High=120, selectable in the settings panel)
+// We track our own delta time here (rather than relying on engine.getDeltaTime(), which is
+// normally only kept accurate by engine.runRenderLoop) so gameplay speed stays truly framerate-independent.
 let lastFrameTime = 0;
+let lastRenderTimestamp = 0;
+let frameDeltaSeconds = 1 / 60;
 function throttledRenderLoop(timestamp) {
     const interval = 1000 / targetFPS;
     if (timestamp - lastFrameTime >= interval) {
         lastFrameTime = timestamp;
+        const rawDeltaMs = lastRenderTimestamp ? (timestamp - lastRenderTimestamp) : 16.67;
+        lastRenderTimestamp = timestamp;
+        frameDeltaSeconds = Math.min(rawDeltaMs / 1000, 0.1); // clamp to avoid huge jumps after tab-switch/hitches
         scene.render();
     }
     requestAnimationFrame(throttledRenderLoop);

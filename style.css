@@ -127,6 +127,7 @@ body {
     border-radius: 8px;
     border: 1px solid rgba(255, 255, 255, 0.2);
     pointer-events: auto;
+    touch-action: none;
     z-index: 20;
 }
 #hp-label {
@@ -232,6 +233,7 @@ body {
     border: 2px solid rgba(255, 255, 255, 0.5);
     opacity: 0.7;
     pointer-events: auto;
+    touch-action: none;
     z-index: 25;
     cursor: pointer;
     transition: width 0.3s ease, height 0.3s ease, opacity 0.3s ease, border-radius 0.3s ease;
@@ -298,6 +300,7 @@ body.edit-mode #minimap-container {
     flex-direction: column;
     gap: 5px;
     pointer-events: auto;
+    touch-action: none;
 }
 
 .char-btn {
