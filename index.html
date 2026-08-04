@@ -14,28 +14,63 @@
     <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
+    <!-- Loading Screen -->
+    <div id="loading-screen">
+        <div class="loading-content">
+            <div class="loading-title">Elemental RPG</div>
+            <div class="loading-spinner"></div>
+            <div id="loading-status">Loading assets...</div>
+        </div>
+    </div>
+
     <canvas id="game-container"></canvas>
 
     <div id="ui-layer">
-        <!-- Settings / Edit Layout -->
-        <button id="btn-settings" title="Edit Layout">&#9881;</button>
+        <!-- Settings gear: opens the settings panel (graphics/fps/edit-layout/multiplayer ID) -->
+        <button id="btn-settings" title="Settings">&#9881;</button>
         <button id="btn-edit-done">Done</button>
         <div id="edit-hint">Drag any control to reposition, then tap Done</div>
+
+        <!-- Minimap: small + transparent by default, tap to enlarge 3x -->
+        <div id="minimap-container">
+            <canvas id="minimap-canvas" width="300" height="300"></canvas>
+        </div>
+
+        <!-- Settings Panel (hidden until gear icon is tapped) -->
+        <div id="settings-panel" class="panel-hidden">
+            <div class="settings-section">
+                <h4>Graphics Quality</h4>
+                <div class="settings-row">
+                    <button class="quality-btn" data-quality="low">Low</button>
+                    <button class="quality-btn active" data-quality="med">Med</button>
+                    <button class="quality-btn" data-quality="high">High</button>
+                </div>
+            </div>
+            <div class="settings-section">
+                <h4>Frame Rate</h4>
+                <div class="settings-row">
+                    <button class="fps-btn" data-fps="30">30</button>
+                    <button class="fps-btn active" data-fps="60">60</button>
+                    <button class="fps-btn" data-fps="120">120</button>
+                </div>
+            </div>
+            <div class="settings-section">
+                <button id="btn-edit-layout">Edit UI Layout</button>
+            </div>
+            <div class="settings-section" id="multiplayer-zone">
+                <div id="my-peer-id-box">Your ID: <strong id="my-peer-id">Generating...</strong></div>
+                <div id="join-box">
+                    <input type="text" id="target-peer-id" placeholder="Enter Host User ID">
+                    <button id="btn-connect">Join World</button>
+                </div>
+                <div id="connection-status">Offline (Single Player)</div>
+            </div>
+        </div>
 
         <!-- Health Bar HUD (10 HP System) -->
         <div id="hud-hp-container">
             <div id="hp-label">HP: <span id="hp-text">10 / 10</span></div>
             <div id="hp-bar-bg"><div id="hp-bar-fill"></div></div>
-        </div>
-
-        <!-- Multiplayer / PeerJS Host & Join World UI -->
-        <div id="multiplayer-zone">
-            <div id="my-peer-id-box">Your ID: <strong id="my-peer-id">Generating...</strong></div>
-            <div id="join-box">
-                <input type="text" id="target-peer-id" placeholder="Enter Host User ID">
-                <button id="btn-connect">Join World</button>
-            </div>
-            <div id="connection-status">Offline (Single Player)</div>
         </div>
 
         <!-- Join Request Modal for Host -->

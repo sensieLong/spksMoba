@@ -41,13 +41,20 @@ const mountainPeaks = [ { x: 75, z: 75, r: 45, h: 22 }, { x: -75, z: 75, r: 45, 
 
 // --- STADIUM ARENA placement (fixed spot, clear of mountains/river) ---
 const STADIUM_CENTER = { x: 90, z: 20 };
-const STADIUM_ARENA_RADIUS = 11;      // the flat fighting stage
+const STADIUM_ARENA_RADIUS = 22;      // 2x wider: the flat plaza/walkway floor surrounding the ring
 const STADIUM_TIER_COUNT = 4;         // rings of audience seating
-const STADIUM_TIER_DEPTH = 3.2;       // radial depth of each seating tier
+const STADIUM_TIER_DEPTH = 6.4;       // 2x wider: radial depth of each seating tier
 const STADIUM_TIER_RISE = 1.6;        // height gain per tier
 const STADIUM_ENTRANCE_HALF_ANGLE = 0.35; // radians, gap in the seating/wall for the entrance
 const STADIUM_OUTER_RADIUS = STADIUM_ARENA_RADIUS + 1.5 + STADIUM_TIER_COUNT * STADIUM_TIER_DEPTH + 1.5;
 const STADIUM_EXCLUSION_RADIUS = STADIUM_OUTER_RADIUS + 6; // keep procedural trees/stones/bushes clear of it
+
+// The elevated fighting ring at dead center - kept human-scale on purpose (not doubled) so combat stays balanced
+const STADIUM_TILE_HALF = 9;          // half-width of the square tiled fighting platform
+const STADIUM_TILE_GRID = 9;          // tiles per side of the checkerboard
+const STADIUM_TILE_HEIGHT = 1.4;      // how high the platform sits above the surrounding plaza
+const STADIUM_TILE_TOP_OFFSET = STADIUM_TILE_HEIGHT + 0.15; // standing height on top of the tiles
+const STADIUM_PLAZA_OFFSET = -0.05;   // standing height on the lower plaza floor (where a fall lands you)
 
 function getTerrainHeight(x, z) {
     let h = Math.sin(x * 0.03) * Math.cos(z * 0.03) * 3;
@@ -60,6 +67,13 @@ function getTerrainHeight(x, z) {
     if (riverDist < 14) h -= Math.pow(Math.cos((riverDist / 14) * Math.PI / 2), 2) * (h > -2 ? h + 2 : 0);
     return h;
 }
+
+// --- MOBILE PERF: distance-based culling registry ---
+// Nodes registered here get setEnabled(false) once they're farther than RENDER_DISTANCE from the player,
+// so the GPU never has to submit draw calls for scenery way off in the distance.
+let RENDER_DISTANCE = 110; // overwritten by the graphics quality setting
+const cullTargets = []; // { node, x, z }
+function registerCullable(node, x, z) { cullTargets.push({ node, x, z }); }
 
 const groundMesh = BABYLON.MeshBuilder.CreateGround('ground', { width: worldSize, height: worldSize, subdivisions: 110, updatable: true }, scene);
 (function sculptTerrain() {
@@ -141,6 +155,7 @@ function spawnPonds() {
         pond.position.set(cx, minH - 0.3, cz);
         pond.material = riverMat; // same water.jpg shading as the main river
         pond.receiveShadows = true;
+        registerCullable(pond, cx, cz);
     });
 }
 spawnPonds();
@@ -208,6 +223,7 @@ function spawnTree(id, x, z) {
         blobs.forEach(b => { const blob = BABYLON.MeshBuilder.CreateSphere('leaf', { diameter: b.s * 2, segments: 8 }, scene); blob.position.set(b.x, b.y, b.z); blob.material = leafMat; blob.parent = treeGroup; shadowGenerator.addShadowCaster(blob); treeMeshes.push(blob); });
     }
     destructibles.push({ id, node: treeGroup, meshes: treeMeshes, hp: 2, radius: 2 * scale, hoppable: true, topY: groundY + 2.6 * scale, mat: trunkMat });
+    registerCullable(treeGroup, x, z);
 }
 
 function spawnStone(id, x, z) {
@@ -247,10 +263,12 @@ function spawnStone(id, x, z) {
     }
 
     destructibles.push({ id, node: stoneGroup, meshes: meshes, hp: 3, radius: 1.5, hoppable: true, topY: groundY + 1.3, mat: stoneMat });
+    registerCullable(stoneGroup, x, z);
 }
 
 function spawnBush(x, z) {
     const groundY = getTerrainHeight(x, z);
+    const bushGroup = new BABYLON.TransformNode('bush_' + x + '_' + z, scene);
 
     const bushScale = 0.5 + prng() * 1.7; // overall bush size: some small, some large
     const clusterCount = Math.max(3, Math.round((4 + prng() * 4) * bushScale)); // more/bigger clumps for larger bushes
@@ -258,22 +276,25 @@ function spawnBush(x, z) {
     for (let i = 0; i < clusterCount; i++) {
         const angle = prng() * Math.PI * 2;
         const dist = prng() * bushRadius;
-        const px = x + Math.cos(angle) * dist;
-        const pz = z + Math.sin(angle) * dist;
+        const px = Math.cos(angle) * dist;
+        const pz = Math.sin(angle) * dist;
         const size = (0.8 + prng() * 0.9) * bushScale; // random leaf-clump size for variety
         const py = groundY + size * 0.35 + prng() * 0.35;
 
         const leaf1 = BABYLON.MeshBuilder.CreatePlane('leaf', { size: size }, scene);
         leaf1.material = bushMat;
-        leaf1.position.set(px, py, pz);
+        leaf1.position.set(x + px, py, z + pz);
         leaf1.rotation.y = prng() * Math.PI * 2;
         leaf1.rotation.x = (prng() - 0.5) * 0.4;
+        leaf1.parent = bushGroup;
         shadowGenerator.addShadowCaster(leaf1);
 
         const leaf2 = leaf1.clone('leaf2'); // cross the quads so it reads as leafy from any angle
         leaf2.rotation.y += Math.PI / 2;
+        leaf2.parent = bushGroup;
         shadowGenerator.addShadowCaster(leaf2);
     }
+    registerCullable(bushGroup, x, z);
 }
 
 function spawnHouse(id, x, z) {
@@ -301,6 +322,7 @@ function spawnHouse(id, x, z) {
     destructibles.push({ id: `h_${id}_3`, node: houseGroup, meshes: [], hp: 9999, radius: 2.5, hoppable: false, topY: 999, offsetX: 3.0, offsetZ: 0 });
     
     houses.push({ id, x, z, radius: 2.8, roofMat, group: houseGroup });
+    registerCullable(houseGroup, x, z);
     
     const crystal = BABYLON.MeshBuilder.CreatePolyhedron(`cryst_${id}`, {type: 1, size: 0.6}, scene);
     crystal.position.set(x, groundY + 1.5, z);
@@ -323,12 +345,15 @@ async function initEnvironment() {
         else spawnBush(randX, randZ); // bushes now make up the largest share (~50%)
     }
 }
-initEnvironment();
+let environmentReady = false;
+initEnvironment().then(() => { environmentReady = true; buildMinimapBase(); });
 
 // --- STADIUM ARENA: tournament stage + tiered audience + cheering crowd ---
 const arenaMat = makeStandardMaterial('arenaMat', new BABYLON.Color3(0.72, 0.68, 0.6));
 const benchMat = makeStandardMaterial('benchMat', new BABYLON.Color3(0.55, 0.42, 0.3));
 const stadiumWallMat = makeStandardMaterial('stadiumWallMat', new BABYLON.Color3(0.6, 0.58, 0.55));
+const tileLightMat = makeStandardMaterial('tileLightMat', new BABYLON.Color3(0.85, 0.82, 0.72));
+const tileDarkMat = makeStandardMaterial('tileDarkMat', new BABYLON.Color3(0.42, 0.38, 0.3));
 const crowdColors = [
     new BABYLON.Color3(0.85, 0.2, 0.2), new BABYLON.Color3(0.2, 0.4, 0.85), new BABYLON.Color3(0.9, 0.8, 0.2),
     new BABYLON.Color3(0.2, 0.75, 0.35), new BABYLON.Color3(0.85, 0.45, 0.15), new BABYLON.Color3(0.8, 0.8, 0.85)
@@ -359,6 +384,7 @@ function spawnCrowdMember(x, z, y) {
     inst.position.set(x, y, z);
     inst.rotation.y = prng() * Math.PI * 2;
     crowdInstances.push({ inst, baseY: y, phase: prng() * Math.PI * 2 });
+    registerCullable(inst, x, z);
 }
 
 function buildStadium() {
@@ -371,11 +397,26 @@ function buildStadium() {
     plaza.position.set(cx, baseGroundY - 0.05, cz);
     plaza.material = arenaMat;
 
-    // The fighting stage itself: a big flat circular platform, open sky above it
-    const stage = BABYLON.MeshBuilder.CreateCylinder('stadiumStage', { height: 0.4, diameter: STADIUM_ARENA_RADIUS * 2, tessellation: 48 }, scene);
-    stage.position.set(cx, baseGroundY + 0.2, cz);
-    stage.material = arenaMat;
-    stage.receiveShadows = true;
+    // The elevated fighting ring: a raised checkerboard tile platform at dead center.
+    // Step off its edge and you drop down to the plaza below - that's the ring-out/elimination zone.
+    const tileSize = (STADIUM_TILE_HALF * 2) / STADIUM_TILE_GRID;
+    const tilePlatformY = baseGroundY + STADIUM_TILE_HEIGHT;
+    for (let i = 0; i < STADIUM_TILE_GRID; i++) {
+        for (let j = 0; j < STADIUM_TILE_GRID; j++) {
+            const tx = cx - STADIUM_TILE_HALF + tileSize * (i + 0.5);
+            const tz = cz - STADIUM_TILE_HALF + tileSize * (j + 0.5);
+            const tile = BABYLON.MeshBuilder.CreateBox('fightTile', { width: tileSize * 0.98, height: 0.3, depth: tileSize * 0.98 }, scene);
+            tile.position.set(tx, tilePlatformY, tz);
+            tile.material = (i + j) % 2 === 0 ? tileLightMat : tileDarkMat;
+            tile.receiveShadows = true;
+            shadowGenerator.addShadowCaster(tile);
+        }
+    }
+    // Solid support block beneath the tiles so the platform doesn't look like it's floating
+    const tileSupport = BABYLON.MeshBuilder.CreateBox('tileSupport', { width: STADIUM_TILE_HALF * 2 * 0.97, height: STADIUM_TILE_HEIGHT, depth: STADIUM_TILE_HALF * 2 * 0.97 }, scene);
+    tileSupport.position.set(cx, baseGroundY + STADIUM_TILE_HEIGHT / 2, cz);
+    tileSupport.material = stadiumWallMat;
+    tileSupport.receiveShadows = true;
 
     // Tiered audience seating, built ring-by-ring out of bench segments (skipping the entrance gap)
     for (let t = 0; t < STADIUM_TIER_COUNT; t++) {
@@ -394,6 +435,7 @@ function buildStadium() {
             bench.material = benchMat;
             bench.receiveShadows = true;
             shadowGenerator.addShadowCaster(bench);
+            registerCullable(bench, bx, bz);
 
             // Seat a few crowd members on top of each bench segment
             const seatCount = 1 + Math.floor(prng() * 2);
@@ -421,6 +463,7 @@ function buildStadium() {
         wallSeg.rotation.y = -angle;
         wallSeg.material = stadiumWallMat;
         shadowGenerator.addShadowCaster(wallSeg);
+        registerCullable(wallSeg, wx, wz);
     }
 }
 buildStadium();
@@ -433,6 +476,10 @@ scene.registerBeforeRender(() => {
         c.inst.scaling.y = 1 + Math.sin(t * 3 + c.phase) * 0.05;
     }
 });
+
+// Ring-out / elimination tracking for the elevated fighting tiles
+let wasOnFightingTiles = false;
+let stadiumEliminationCooldown = false;
 
 // Ambient crowd-cheering sound: fades in as the player nears/enters the stadium
 let stadiumAudioReady = false; let crowdMasterGain = null;
@@ -840,18 +887,120 @@ setInterval(() => {
     }
 }, 50);
 
-// --- 8. EDIT MODE ---
+// --- 8. EDIT MODE, SETTINGS PANEL, GRAPHICS/FPS OPTIONS, MINIMAP ---
 let editMode = false;
 const settingsBtn = document.getElementById('btn-settings'); const editDoneBtn = document.getElementById('btn-edit-done'); const editHint = document.getElementById('edit-hint');
+const settingsPanel = document.getElementById('settings-panel');
 function makeDraggable(el) {
     let dragging = false; let startX = 0, startY = 0, origLeft = 0, origTop = 0;
     el.addEventListener('pointerdown', (e) => { if (!editMode) return; dragging = true; el.setPointerCapture(e.pointerId); const rect = el.getBoundingClientRect(); origLeft = rect.left; origTop = rect.top; startX = e.clientX; startY = e.clientY; e.stopPropagation(); });
     el.addEventListener('pointermove', (e) => { if (!dragging) return; el.style.left = (origLeft + (e.clientX - startX)) + 'px'; el.style.top = (origTop + (e.clientY - startY)) + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto'; });
     el.addEventListener('pointerup', () => dragging = false);
 }
-[document.getElementById('joystick-zone'), document.getElementById('jump-zone'), document.getElementById('action-zone'), document.getElementById('character-selection'), document.getElementById('multiplayer-zone')].forEach(makeDraggable);
-settingsBtn.addEventListener('click', () => { editMode = true; document.body.classList.add('edit-mode'); settingsBtn.style.display = 'none'; editDoneBtn.style.display = 'block'; editHint.style.display = 'block'; });
+[document.getElementById('joystick-zone'), document.getElementById('jump-zone'), document.getElementById('action-zone'), document.getElementById('character-selection'), document.getElementById('hud-hp-container'), document.getElementById('minimap-container')].forEach(makeDraggable);
+
+// Gear icon now toggles the settings panel (graphics/fps/edit-layout/multiplayer ID), hidden by default
+settingsBtn.addEventListener('click', () => { settingsPanel.classList.toggle('panel-hidden'); });
+
+// Edit Layout is now triggered from inside the settings panel
+document.getElementById('btn-edit-layout').addEventListener('click', () => {
+    settingsPanel.classList.add('panel-hidden');
+    editMode = true; document.body.classList.add('edit-mode'); settingsBtn.style.display = 'none'; editDoneBtn.style.display = 'block'; editHint.style.display = 'block';
+});
 editDoneBtn.addEventListener('click', () => { editMode = false; document.body.classList.remove('edit-mode'); editDoneBtn.style.display = 'none'; editHint.style.display = 'none'; settingsBtn.style.display = 'block'; });
+
+// --- GRAPHICS QUALITY (Low/Med/High) ---
+const QUALITY_PRESETS = {
+    low: { renderDistance: 60, hardwareScale: 1.6, shadows: false },
+    med: { renderDistance: 110, hardwareScale: 1.15, shadows: true },
+    high: { renderDistance: 190, hardwareScale: 1.0, shadows: true }
+};
+function applyGraphicsQuality(quality) {
+    const preset = QUALITY_PRESETS[quality]; if (!preset) return;
+    RENDER_DISTANCE = preset.renderDistance;
+    engine.setHardwareScalingLevel(preset.hardwareScale);
+    scene.shadowsEnabled = preset.shadows;
+    document.querySelectorAll('.quality-btn').forEach(b => b.classList.toggle('active', b.dataset.quality === quality));
+}
+document.querySelectorAll('.quality-btn').forEach(btn => btn.addEventListener('pointerdown', () => applyGraphicsQuality(btn.dataset.quality)));
+applyGraphicsQuality('med');
+
+// --- FRAME RATE (30/60/120) ---
+let targetFPS = 60;
+document.querySelectorAll('.fps-btn').forEach(btn => btn.addEventListener('pointerdown', () => {
+    targetFPS = parseInt(btn.dataset.fps, 10);
+    document.querySelectorAll('.fps-btn').forEach(b => b.classList.toggle('active', b === btn));
+}));
+
+// --- MOBILE PERF: periodic distance culling (not every frame, to keep the JS side cheap too) ---
+function updateCulling() {
+    if (!playerMesh) return;
+    const px = playerMesh.position.x, pz = playerMesh.position.z;
+    const rd2 = RENDER_DISTANCE * RENDER_DISTANCE;
+    for (const t of cullTargets) {
+        const dx = t.x - px, dz = t.z - pz;
+        const visible = (dx * dx + dz * dz) < rd2;
+        if (t.node.isEnabled() !== visible) t.node.setEnabled(visible);
+    }
+}
+setInterval(updateCulling, 350);
+
+// --- MINIMAP: static base map drawn once, small size dots redrawn on interval, tap to enlarge ---
+const minimapContainer = document.getElementById('minimap-container');
+const minimapCanvas = document.getElementById('minimap-canvas');
+const mmCtx = minimapCanvas.getContext('2d');
+const MM_RES = minimapCanvas.width;
+function worldToMap(x, z) { return { mx: (x / worldSize + 0.5) * MM_RES, mz: (z / worldSize + 0.5) * MM_RES }; }
+
+let minimapBase = null;
+function buildMinimapBase() {
+    const off = document.createElement('canvas'); off.width = MM_RES; off.height = MM_RES;
+    const octx = off.getContext('2d');
+    octx.fillStyle = '#2b3a1f'; octx.fillRect(0, 0, MM_RES, MM_RES);
+
+    octx.fillStyle = 'rgba(190,190,198,0.85)';
+    mountainPeaks.forEach(p => { const { mx, mz } = worldToMap(p.x, p.z); const r = (p.r / worldSize) * MM_RES; octx.beginPath(); octx.arc(mx, mz, r, 0, Math.PI * 2); octx.fill(); });
+
+    octx.strokeStyle = 'rgba(60,110,190,0.85)'; octx.lineWidth = (28 / worldSize) * MM_RES;
+    const a = worldToMap(-worldSize, -worldSize); const b = worldToMap(worldSize, worldSize);
+    octx.beginPath(); octx.moveTo(a.mx, a.mz); octx.lineTo(b.mx, b.mz); octx.stroke();
+
+    destructibles.forEach(d => {
+        const p = d.node.position; const { mx, mz } = worldToMap(p.x, p.z);
+        if (String(d.id).startsWith('h_')) { octx.fillStyle = '#c99a4a'; octx.fillRect(mx - 2, mz - 2, 4, 4); }
+        else { octx.fillStyle = d.mat === stoneMat ? '#8a8a8a' : '#1f5c1f'; octx.beginPath(); octx.arc(mx, mz, 1.6, 0, Math.PI * 2); octx.fill(); }
+    });
+
+    const st = worldToMap(STADIUM_CENTER.x, STADIUM_CENTER.z); const sr = (STADIUM_OUTER_RADIUS / worldSize) * MM_RES;
+    octx.strokeStyle = '#ffd700'; octx.lineWidth = 2; octx.beginPath(); octx.arc(st.mx, st.mz, sr, 0, Math.PI * 2); octx.stroke();
+
+    octx.strokeStyle = 'rgba(255,255,255,0.4)'; octx.lineWidth = 2; octx.strokeRect(1, 1, MM_RES - 2, MM_RES - 2);
+    minimapBase = off;
+}
+
+function drawMinimap() {
+    if (!minimapBase || !playerMesh) return;
+    mmCtx.clearRect(0, 0, MM_RES, MM_RES);
+    mmCtx.drawImage(minimapBase, 0, 0);
+
+    mmCtx.fillStyle = '#ff3333';
+    for (const [id, r] of remotePlayers.entries()) {
+        if (r.mesh && r.mesh.isEnabled()) { const rp = worldToMap(r.mesh.position.x, r.mesh.position.z); mmCtx.beginPath(); mmCtx.arc(rp.mx, rp.mz, 3, 0, Math.PI * 2); mmCtx.fill(); }
+    }
+
+    const p = worldToMap(playerMesh.position.x, playerMesh.position.z);
+    mmCtx.fillStyle = '#00e5ff'; mmCtx.beginPath(); mmCtx.arc(p.mx, p.mz, 4, 0, Math.PI * 2); mmCtx.fill();
+    mmCtx.strokeStyle = '#00e5ff'; mmCtx.lineWidth = 2;
+    mmCtx.beginPath(); mmCtx.moveTo(p.mx, p.mz); mmCtx.lineTo(p.mx + Math.sin(playerMesh.rotation.y) * 9, p.mz + Math.cos(playerMesh.rotation.y) * 9); mmCtx.stroke();
+}
+setInterval(drawMinimap, 200); // not every frame - mobile-friendly
+
+minimapContainer.addEventListener('click', (e) => {
+    if (editMode) return;
+    e.stopPropagation();
+    minimapContainer.classList.toggle('minimap-expanded');
+});
+document.body.addEventListener('click', () => { if (minimapContainer.classList.contains('minimap-expanded')) minimapContainer.classList.remove('minimap-expanded'); });
 
 // --- 9. RENDER LOOP ---
 const speed = 0.25; const camDistance = 15; const CHEST_HEIGHT = 1.3;
@@ -871,6 +1020,7 @@ function animateCharacter(mesh, isMovingLocal, gestureData, delta) {
 }
 
 scene.registerBeforeRender(() => {
+    if (!gameReady) return;
     const delta = engine.getDeltaTime() / 1000;
     if (mana < MAX_MANA) { mana = Math.min(MAX_MANA, mana + MANA_REGEN_PER_SEC * delta); updateManaUI(); }
 
@@ -922,6 +1072,16 @@ scene.registerBeforeRender(() => {
                     const pushRatio = combinedRadius / dist; nextX = objX + dX * pushRatio; nextZ = objZ + dZ * pushRatio;
                 }
             }
+
+            // Stadium outer wall collision: solid everywhere except the entrance gap
+            const swx = nextX - STADIUM_CENTER.x; const swz = nextZ - STADIUM_CENTER.z;
+            const swDist = Math.sqrt(swx * swx + swz * swz);
+            const wallBoundary = STADIUM_OUTER_RADIUS - 0.6;
+            if (swDist > wallBoundary && !isInStadiumEntranceGap(Math.atan2(swz, swx))) {
+                const clampRatio = wallBoundary / swDist;
+                nextX = STADIUM_CENTER.x + swx * clampRatio; nextZ = STADIUM_CENTER.z + swz * clampRatio;
+            }
+
             playerMesh.position.x = nextX; playerMesh.position.z = nextZ;
             if (!playerMesh.metadata.gestureState) playerMesh.rotation.y = Math.atan2(normX, normZ);
         }
@@ -932,6 +1092,35 @@ scene.registerBeforeRender(() => {
         if (!obj.hoppable) continue;
         const objX = obj.node.position.x + (obj.offsetX || 0); const objZ = obj.node.position.z + (obj.offsetZ || 0);
         if (Math.sqrt(Math.pow(playerMesh.position.x - objX, 2) + Math.pow(playerMesh.position.z - objZ, 2)) < obj.radius && obj.topY > standingGroundY) standingGroundY = obj.topY;
+    }
+
+    // Stadium floor: elevated checkerboard ring in the middle, lower plaza around it, tiered seating beyond that
+    const stadiumDX = playerMesh.position.x - STADIUM_CENTER.x; const stadiumDZ = playerMesh.position.z - STADIUM_CENTER.z;
+    const stadiumDist = Math.sqrt(stadiumDX * stadiumDX + stadiumDZ * stadiumDZ);
+    const stadiumInnerRadius = STADIUM_ARENA_RADIUS + 1.5; // where the seating tiers begin
+    if (stadiumDist <= stadiumInnerRadius) {
+        const stadiumBaseY = getTerrainHeight(STADIUM_CENTER.x, STADIUM_CENTER.z);
+        const onFightingTiles = Math.abs(stadiumDX) <= STADIUM_TILE_HALF && Math.abs(stadiumDZ) <= STADIUM_TILE_HALF;
+        standingGroundY = onFightingTiles ? stadiumBaseY + STADIUM_TILE_TOP_OFFSET : stadiumBaseY + STADIUM_PLAZA_OFFSET;
+
+        // Ring-out: only counts if you were ON the tiles and then stepped/fell off, not just walking in through the gate
+        if (!stadiumEliminationCooldown && wasOnFightingTiles && !onFightingTiles) {
+            stadiumEliminationCooldown = true;
+            alert("You slipped off the ring! ELIMINATED from the tournament.");
+            playerHP = MAX_HP; updateFloatingHPBar(playerMesh, playerHP);
+            playerMesh.position.set(0, getTerrainHeight(0, 0), 0);
+            setTimeout(() => { stadiumEliminationCooldown = false; }, 1500);
+        }
+        wasOnFightingTiles = onFightingTiles;
+    } else if (stadiumDist <= STADIUM_OUTER_RADIUS) {
+        // Spectator seating: walking outward climbs the tiers like stairs, walking inward descends them
+        const stadiumBaseY = getTerrainHeight(STADIUM_CENTER.x, STADIUM_CENTER.z);
+        let tierIndex = Math.floor((stadiumDist - stadiumInnerRadius) / STADIUM_TIER_DEPTH);
+        tierIndex = Math.max(0, Math.min(STADIUM_TIER_COUNT - 1, tierIndex));
+        standingGroundY = stadiumBaseY + 0.4 + tierIndex * STADIUM_TIER_RISE + STADIUM_TIER_RISE / 2;
+        wasOnFightingTiles = false;
+    } else {
+        wasOnFightingTiles = false;
     }
 
     if (isJumping) {
@@ -954,4 +1143,37 @@ scene.registerBeforeRender(() => {
     camera.setTarget(new BABYLON.Vector3(playerMesh.position.x, playerMesh.position.y + CHEST_HEIGHT, playerMesh.position.z));
 });
 
-engine.runRenderLoop(() => scene.render()); window.addEventListener('resize', () => engine.resize());
+// --- LOADING SCREEN: gate gameplay until the environment is built and all textures/meshes are ready ---
+let gameReady = false;
+const loadingScreenEl = document.getElementById('loading-screen');
+const loadingStatusEl = document.getElementById('loading-status');
+const loadingPoll = setInterval(() => {
+    if (loadingStatusEl) {
+        const remaining = scene.getWaitingItemsCount ? scene.getWaitingItemsCount() : 0;
+        loadingStatusEl.innerText = !environmentReady ? 'Building the world...' : (remaining > 0 ? `Loading assets... (${remaining} left)` : 'Finalizing...');
+    }
+}, 200);
+
+function checkGameReady() {
+    if (environmentReady && scene.isReady()) {
+        clearInterval(loadingPoll);
+        gameReady = true;
+        if (loadingScreenEl) { loadingScreenEl.style.opacity = '0'; setTimeout(() => { loadingScreenEl.style.display = 'none'; }, 400); }
+    } else {
+        requestAnimationFrame(checkGameReady);
+    }
+}
+requestAnimationFrame(checkGameReady);
+
+// FPS-capped render loop (Low=30 / Med=60 / High=120, selectable in the settings panel)
+let lastFrameTime = 0;
+function throttledRenderLoop(timestamp) {
+    const interval = 1000 / targetFPS;
+    if (timestamp - lastFrameTime >= interval) {
+        lastFrameTime = timestamp;
+        scene.render();
+    }
+    requestAnimationFrame(throttledRenderLoop);
+}
+requestAnimationFrame(throttledRenderLoop);
+window.addEventListener('resize', () => engine.resize());

@@ -17,6 +17,29 @@
     word-break: break-word;
 }
 
+/* Loading Screen */
+#loading-screen {
+    position: fixed;
+    top: 0; left: 0; width: 100vw; height: 100vh;
+    background: #0a0a0a;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 100000;
+    transition: opacity 0.4s ease;
+}
+.loading-content { text-align: center; color: white; }
+.loading-title { font-size: 26px; font-weight: bold; letter-spacing: 2px; margin-bottom: 20px; color: #00e5ff; text-shadow: 0 0 12px rgba(0,229,255,0.6); }
+.loading-spinner {
+    width: 48px; height: 48px; margin: 0 auto 16px;
+    border: 4px solid rgba(255,255,255,0.15);
+    border-top-color: #00e5ff;
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+#loading-status { font-size: 13px; color: #aaa; }
+
 * {
     box-sizing: border-box;
     margin: 0;
@@ -126,23 +149,55 @@ body {
     transition: width 0.2s ease;
 }
 
-/* Multiplayer ID Box */
-#multiplayer-zone {
+/* Settings Panel (gear icon toggles this; hidden by default) */
+.panel-hidden { display: none !important; }
+#settings-panel {
     position: absolute;
-    top: 65px;
+    top: 62px;
     left: 10px;
-    background: rgba(0, 0, 0, 0.65);
+    width: 230px;
+    background: rgba(10, 10, 10, 0.9);
     color: white;
-    padding: 10px;
-    border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.2);
+    padding: 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 229, 255, 0.35);
     font-size: 12px;
     pointer-events: auto;
-    z-index: 20;
+    z-index: 40;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 12px;
+    max-height: 80vh;
+    overflow-y: auto;
 }
+.settings-section h4 { color: #00e5ff; font-size: 12px; margin-bottom: 6px; letter-spacing: 0.5px; }
+.settings-row { display: flex; gap: 6px; }
+.quality-btn, .fps-btn {
+    flex: 1;
+    padding: 6px 4px;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.25);
+    color: #ddd;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: bold;
+    cursor: pointer;
+}
+.quality-btn.active, .fps-btn.active { background: #00838f; border-color: #00e5ff; color: white; }
+#btn-edit-layout {
+    width: 100%;
+    padding: 8px;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.25);
+    color: white;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+/* Multiplayer ID Box (now lives inside the settings panel) */
+#multiplayer-zone { display: flex; flex-direction: column; gap: 6px; }
 #join-box { display: flex; gap: 5px; }
 #target-peer-id {
     width: 120px;
@@ -163,6 +218,34 @@ body {
     cursor: pointer;
 }
 #connection-status { font-size: 11px; color: #ffca28; }
+
+/* Minimap: small + translucent top-center, tap to enlarge 3x + opaque */
+#minimap-container {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 100px;
+    height: 100px;
+    border-radius: 50%;
+    overflow: hidden;
+    border: 2px solid rgba(255, 255, 255, 0.5);
+    opacity: 0.7;
+    pointer-events: auto;
+    z-index: 25;
+    cursor: pointer;
+    transition: width 0.3s ease, height 0.3s ease, opacity 0.3s ease, border-radius 0.3s ease;
+    box-shadow: 0 0 10px rgba(0,0,0,0.5);
+}
+#minimap-container.minimap-expanded {
+    width: 300px;
+    height: 300px;
+    border-radius: 16px;
+    opacity: 1;
+    border-color: #00e5ff;
+    box-shadow: 0 0 24px rgba(0,229,255,0.5);
+}
+#minimap-canvas { width: 100%; height: 100%; display: block; }
 
 /* Modal for World Host Acceptance */
 .modal-hidden { display: none !important; }
@@ -199,7 +282,8 @@ body.edit-mode #joystick-zone,
 body.edit-mode #jump-zone,
 body.edit-mode #action-zone,
 body.edit-mode #character-selection,
-body.edit-mode #multiplayer-zone {
+body.edit-mode #hud-hp-container,
+body.edit-mode #minimap-container {
     outline: 3px dashed #00e5ff;
     outline-offset: 6px;
     cursor: move;
