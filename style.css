@@ -223,9 +223,8 @@ body {
 /* Minimap: small + translucent top-center, tap to enlarge 3x + opaque */
 #minimap-container {
     position: absolute;
-    top: 10px;
-    left: 50%;
-    transform: translateX(-50%);
+    top: 60px;
+    left: 10px;
     width: 100px;
     height: 100px;
     border-radius: 50%;
@@ -283,7 +282,6 @@ body {
 body.edit-mode #joystick-zone,
 body.edit-mode #jump-zone,
 body.edit-mode #action-zone,
-body.edit-mode #character-selection,
 body.edit-mode #hud-hp-container,
 body.edit-mode #minimap-container {
     outline: 3px dashed #00e5ff;
@@ -293,14 +291,9 @@ body.edit-mode #minimap-container {
 }
 
 #character-selection {
-    position: absolute;
-    top: 10px;
-    right: 10px;
     display: flex;
     flex-direction: column;
     gap: 5px;
-    pointer-events: auto;
-    touch-action: none;
 }
 
 .char-btn {
@@ -311,6 +304,7 @@ body.edit-mode #minimap-container {
     border-radius: 5px;
     font-weight: bold;
     cursor: pointer;
+    text-align: left;
 }
 
 .char-btn.active {

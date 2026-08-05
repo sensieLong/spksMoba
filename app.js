@@ -41,7 +41,8 @@ const worldSize = 250;
 const mountainPeaks = [ { x: 75, z: 75, r: 45, h: 22 }, { x: -75, z: 75, r: 45, h: 19 }, { x: 75, z: -75, r: 45, h: 24 }, { x: -75, z: -75, r: 45, h: 20 } ];
 
 // --- STADIUM ARENA placement (fixed spot, clear of mountains/river) ---
-const STADIUM_CENTER = { x: 2, z: 60 };
+const STADIUM_CENTER = { x: 59, z: 0 };
+const STADIUM_ENTRANCE_ANGLE = 168.8 * Math.PI / 180; // direction (from center) with the most terrain clearance at this location
 const STADIUM_ARENA_RADIUS = 22;      // 2x wider: the flat plaza/walkway floor surrounding the ring
 const STADIUM_TIER_COUNT = 4;         // rings of audience seating
 const STADIUM_TIER_DEPTH = 6.4;       // 2x wider: radial depth of each seating tier
@@ -402,8 +403,8 @@ const crowdColors = [
 ];
 
 function isInStadiumEntranceGap(angle) {
-    // Entrance faces back toward the main map (the -x direction from the stadium center)
-    const diff = Math.abs(((angle - Math.PI + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+    // Entrance faces the direction with the most terrain clearance at this stadium's location
+    const diff = Math.abs(((angle - STADIUM_ENTRANCE_ANGLE + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
     return diff < STADIUM_ENTRANCE_HALF_ANGLE;
 }
 
@@ -511,8 +512,8 @@ function buildStadium() {
     // Entrance gate/door - the ONLY passable opening in the wall (collision already enforces this;
     // this is the visual marker so it actually reads as "the door" rather than just a gap)
     const gatePillarHeight = wallHeight + 2;
-    const gateEdgeA = Math.PI + STADIUM_ENTRANCE_HALF_ANGLE;
-    const gateEdgeB = Math.PI - STADIUM_ENTRANCE_HALF_ANGLE;
+    const gateEdgeA = STADIUM_ENTRANCE_ANGLE + STADIUM_ENTRANCE_HALF_ANGLE;
+    const gateEdgeB = STADIUM_ENTRANCE_ANGLE - STADIUM_ENTRANCE_HALF_ANGLE;
     const gateAx = cx + Math.cos(gateEdgeA) * STADIUM_OUTER_RADIUS, gateAz = cz + Math.sin(gateEdgeA) * STADIUM_OUTER_RADIUS;
     const gateBx = cx + Math.cos(gateEdgeB) * STADIUM_OUTER_RADIUS, gateBz = cz + Math.sin(gateEdgeB) * STADIUM_OUTER_RADIUS;
     [[gateAx, gateAz], [gateBx, gateBz]].forEach(([gx, gz], i) => {
@@ -726,6 +727,7 @@ scene.registerBeforeRender(() => {
 // Ring-out / elimination tracking for the elevated fighting tiles
 let wasOnFightingTiles = false;
 let stadiumEliminationCooldown = false;
+let fallingFromRingOut = false;
 
 // Ambient crowd-cheering sound: fades in as the player nears/enters the stadium
 let stadiumAudioReady = false; let crowdMasterGain = null;
@@ -1099,7 +1101,7 @@ function updateJoystick(e) {
     const stickX = Math.cos(angle) * distance; const stickY = Math.sin(angle) * distance;
     joystickStick.style.transform = `translate(calc(-50% + ${stickX}px), calc(-50% + ${stickY}px))`; moveVector.x = stickX / radius; moveVector.y = stickY / radius;
 }
-document.querySelectorAll('.char-btn').forEach(btn => btn.addEventListener('pointerdown', (e) => { if (!editMode) loadCharacter(parseInt(e.target.getAttribute('data-char'))); }));
+document.querySelectorAll('.char-btn').forEach(btn => btn.addEventListener('pointerdown', (e) => { if (!editMode) { loadCharacter(parseInt(e.target.getAttribute('data-char'))); settingsPanel.classList.add('panel-hidden'); } }));
 document.getElementById('btn-skill1').addEventListener('pointerdown', fireStun); document.getElementById('btn-skill2').addEventListener('pointerdown', fireAoE);
 document.getElementById('btn-skill3').addEventListener('pointerdown', fireUnique); document.getElementById('btn-skill4').addEventListener('pointerdown', fireEnhance);
 document.getElementById('btn-jump').addEventListener('pointerdown', tryJump);
@@ -1149,6 +1151,23 @@ function sendDirectMessage(peerId, data) {
     }
 }
 
+function buildRemoteCharacterModel(charIndex) {
+    const character = characters[charIndex];
+    if (character && character.isGLB) {
+        const template = glbTemplates[character.glbFile];
+        if (template && template.root) {
+            const clone = template.root.clone('remoteGLB_' + charIndex + '_' + Date.now() + '_' + Math.floor(Math.random() * 10000));
+            clone.setEnabled(true);
+            const walkAnim = cloneWalkAnimForInstance(template.walkAnim, clone);
+            clone.metadata = { isGLB: true, walkAnim, gestureAnims: {}, activeGestureAnim: null, gestureState: null, charIndex };
+            createFloatingHPBar(clone);
+            return clone;
+        }
+        // GLB not loaded yet (rare - only if a connection lands before preload finishes) - use a procedural stand-in for now
+    }
+    return buildCharacterModel(charIndex);
+}
+
 function setupServerConnection(conn) {
     remotePlayers.set(conn.peer, { conn: conn, mesh: null, isDirect: true });
     
@@ -1163,10 +1182,11 @@ function setupServerConnection(conn) {
             let r = remotePlayers.get(conn.peer);
             if (!r.mesh || r.mesh.metadata.charIndex !== data.charIndex) {
                 if (r.mesh) r.mesh.dispose();
-                r.mesh = buildCharacterModel(data.charIndex);
+                r.mesh = buildRemoteCharacterModel(data.charIndex);
+                r.mesh.position.set(data.x, data.y, data.z); // snap once on first spawn/character-swap, interpolate after
             }
-            r.mesh.position.set(data.x, data.y, data.z);
-            r.mesh.rotation.y = data.rotY;
+            r.targetPos = { x: data.x, y: data.y, z: data.z };
+            r.targetRotY = data.rotY;
             r.mesh.metadata.isMoving = data.isMoving;
             r.mesh.metadata.houseId = data.houseId;
             updateFloatingHPBar(r.mesh, data.hp);
@@ -1211,10 +1231,11 @@ function setupClientConnection(conn) {
             if (!r) { r = { conn: null, mesh: null, isDirect: false }; remotePlayers.set(pId, r); }
             if (!r.mesh || r.mesh.metadata.charIndex !== data.charIndex) {
                 if (r.mesh) r.mesh.dispose();
-                r.mesh = buildCharacterModel(data.charIndex);
+                r.mesh = buildRemoteCharacterModel(data.charIndex);
+                r.mesh.position.set(data.x, data.y, data.z); // snap once on first spawn/character-swap, interpolate after
             }
-            r.mesh.position.set(data.x, data.y, data.z);
-            r.mesh.rotation.y = data.rotY;
+            r.targetPos = { x: data.x, y: data.y, z: data.z };
+            r.targetRotY = data.rotY;
             r.mesh.metadata.isMoving = data.isMoving;
             r.mesh.metadata.houseId = data.houseId;
             updateFloatingHPBar(r.mesh, data.hp);
@@ -1259,7 +1280,7 @@ function makeDraggable(el) {
     el.addEventListener('pointermove', (e) => { if (!dragging) return; el.style.left = (origLeft + (e.clientX - startX)) + 'px'; el.style.top = (origTop + (e.clientY - startY)) + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto'; });
     el.addEventListener('pointerup', () => dragging = false);
 }
-[document.getElementById('joystick-zone'), document.getElementById('jump-zone'), document.getElementById('action-zone'), document.getElementById('character-selection'), document.getElementById('hud-hp-container'), document.getElementById('minimap-container')].forEach(makeDraggable);
+[document.getElementById('joystick-zone'), document.getElementById('jump-zone'), document.getElementById('action-zone'), document.getElementById('hud-hp-container'), document.getElementById('minimap-container')].forEach(makeDraggable);
 
 // Gear icon now toggles the settings panel (graphics/fps/edit-layout/multiplayer ID), hidden by default
 settingsBtn.addEventListener('click', () => { settingsPanel.classList.toggle('panel-hidden'); });
@@ -1272,10 +1293,11 @@ document.getElementById('btn-edit-layout').addEventListener('click', () => {
 editDoneBtn.addEventListener('click', () => { editMode = false; document.body.classList.remove('edit-mode'); editDoneBtn.style.display = 'none'; editHint.style.display = 'none'; settingsBtn.style.display = 'block'; });
 
 // --- GRAPHICS QUALITY (Low/Med/High) ---
+const FIXED_RENDER_DISTANCE = 60; // kept the same at every quality level - only clarity/detail should change, not draw distance
 const QUALITY_PRESETS = {
-    low: { renderDistance: 60, hardwareScale: 1.6, shadows: false },
-    med: { renderDistance: 110, hardwareScale: 1.15, shadows: true },
-    high: { renderDistance: 190, hardwareScale: 1.0, shadows: true }
+    low: { renderDistance: FIXED_RENDER_DISTANCE, hardwareScale: 1.6, shadows: false },
+    med: { renderDistance: FIXED_RENDER_DISTANCE, hardwareScale: 1.15, shadows: true },
+    high: { renderDistance: FIXED_RENDER_DISTANCE, hardwareScale: 1.0, shadows: true }
 };
 function applyGraphicsQuality(quality) {
     const preset = QUALITY_PRESETS[quality]; if (!preset) return;
@@ -1512,21 +1534,29 @@ scene.registerBeforeRender(() => {
         const onFightingTiles = Math.abs(stadiumDX) <= STADIUM_TILE_HALF && Math.abs(stadiumDZ) <= STADIUM_TILE_HALF;
         standingGroundY = onFightingTiles ? stadiumBaseY + STADIUM_TILE_TOP_OFFSET : stadiumBaseY + STADIUM_PLAZA_OFFSET;
 
-        // Ring-out: only counts if you were ON the tiles and then stepped/fell off, not just walking in through the gate
-        if (!stadiumEliminationCooldown && wasOnFightingTiles && !onFightingTiles) {
-            stadiumEliminationCooldown = true;
-            alert("You slipped off the ring! ELIMINATED from the tournament.");
-            playerHP = MAX_HP; updateFloatingHPBar(playerMesh, playerHP);
-            playerMesh.position.set(0, getTerrainHeight(0, 0), 0);
-            setTimeout(() => { stadiumEliminationCooldown = false; }, 1500);
+        // Stepping off the tiles starts an actual fall (gravity-driven) - elimination only fires once the feet land
+        if (wasOnFightingTiles && !onFightingTiles) {
+            fallingFromRingOut = true;
+            if (!isJumping) { isJumping = true; velocityY = 0; }
         }
         wasOnFightingTiles = onFightingTiles;
     } else if (stadiumDist <= STADIUM_OUTER_RADIUS) {
-        // Spectator seating: walking outward climbs the tiers like stairs, walking inward descends them
+        // Spectator seating: walking outward climbs the tiers like stairs, walking inward descends them.
+        // The height ramps smoothly near each tier boundary instead of snapping in a hard step, so the
+        // character never has to stand exactly where a riser edge visually overlaps their body.
         const stadiumBaseY = getTerrainHeight(STADIUM_CENTER.x, STADIUM_CENTER.z);
-        let tierIndex = Math.floor((stadiumDist - stadiumInnerRadius) / STADIUM_TIER_DEPTH);
-        tierIndex = Math.max(0, Math.min(STADIUM_TIER_COUNT - 1, tierIndex));
-        standingGroundY = stadiumBaseY + 0.4 + tierIndex * STADIUM_TIER_RISE + STADIUM_TIER_RISE / 2;
+        const rawTierPos = Math.max(0, Math.min(STADIUM_TIER_COUNT - 0.001, (stadiumDist - stadiumInnerRadius) / STADIUM_TIER_DEPTH));
+        const tierLow = Math.floor(rawTierPos);
+        const tierHigh = Math.min(STADIUM_TIER_COUNT - 1, tierLow + 1);
+        const localT = rawTierPos - tierLow;
+        const transitionWidth = 0.2; // last 20% of each tier's band ramps up toward the next tier
+        let blendedTier = tierLow;
+        if (localT > 1 - transitionWidth) {
+            const blendT = (localT - (1 - transitionWidth)) / transitionWidth;
+            const smooth = blendT * blendT * (3 - 2 * blendT); // smoothstep
+            blendedTier = tierLow + smooth * (tierHigh - tierLow);
+        }
+        standingGroundY = stadiumBaseY + 0.4 + blendedTier * STADIUM_TIER_RISE + STADIUM_TIER_RISE / 2;
         wasOnFightingTiles = false;
     } else {
         wasOnFightingTiles = false;
@@ -1534,12 +1564,43 @@ scene.registerBeforeRender(() => {
 
     if (isJumping) {
         velocityY += PLAYER_GRAVITY * delta; playerMesh.position.y += velocityY * delta;
-        if (playerMesh.position.y <= standingGroundY) { playerMesh.position.y = standingGroundY; velocityY = 0; isJumping = false; }
+        if (playerMesh.position.y <= standingGroundY) {
+            playerMesh.position.y = standingGroundY; velocityY = 0; isJumping = false;
+            if (fallingFromRingOut) {
+                fallingFromRingOut = false;
+                // Re-check at landing time (not when they stepped off) - if they scrambled back onto the
+                // tiles mid-fall, this correctly does NOT eliminate them
+                const ddx = playerMesh.position.x - STADIUM_CENTER.x, ddz = playerMesh.position.z - STADIUM_CENTER.z;
+                const landedOnTiles = Math.abs(ddx) <= STADIUM_TILE_HALF && Math.abs(ddz) <= STADIUM_TILE_HALF;
+                if (!landedOnTiles && !stadiumEliminationCooldown) {
+                    stadiumEliminationCooldown = true;
+                    alert("You slipped off the ring! ELIMINATED from the tournament.");
+                    playerHP = MAX_HP; updateFloatingHPBar(playerMesh, playerHP);
+                    playerMesh.position.set(0, getTerrainHeight(0, 0), 0);
+                    setTimeout(() => { stadiumEliminationCooldown = false; }, 1500);
+                }
+            }
+        }
     } else { playerMesh.position.y = standingGroundY; }
 
     animateCharacter(playerMesh, (moveVector.x !== 0 || moveVector.y !== 0), playerMesh.metadata.gestureState, delta);
+    const remoteLerpT = 1 - Math.exp(-15 * delta); // fast but smooth - closes the gap well within one 50ms network tick
     for (const [id, rPlayer] of remotePlayers.entries()) {
-        if (rPlayer.mesh && rPlayer.mesh.isEnabled()) animateCharacter(rPlayer.mesh, rPlayer.mesh.metadata.isMoving, rPlayer.mesh.metadata.gestureState, delta);
+        if (rPlayer.mesh && rPlayer.mesh.isEnabled()) {
+            if (rPlayer.targetPos) {
+                const p = rPlayer.mesh.position;
+                p.x += (rPlayer.targetPos.x - p.x) * remoteLerpT;
+                p.y += (rPlayer.targetPos.y - p.y) * remoteLerpT;
+                p.z += (rPlayer.targetPos.z - p.z) * remoteLerpT;
+            }
+            if (rPlayer.targetRotY !== undefined) {
+                // Shortest-path angle interpolation so it doesn't spin the long way around at the 180°/-180° wrap
+                let diff = rPlayer.targetRotY - rPlayer.mesh.rotation.y;
+                diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+                rPlayer.mesh.rotation.y += diff * remoteLerpT;
+            }
+            animateCharacter(rPlayer.mesh, rPlayer.mesh.metadata.isMoving, rPlayer.mesh.metadata.gestureState, delta);
+        }
     }
 
     for (let i = visualEffects.length - 1; i >= 0; i--) { if (visualEffects[i].update()) { visualEffects[i].mesh.dispose(); visualEffects.splice(i, 1); } }
