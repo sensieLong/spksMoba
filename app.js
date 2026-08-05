@@ -51,8 +51,8 @@ const STADIUM_OUTER_RADIUS = STADIUM_ARENA_RADIUS + 1.5 + STADIUM_TIER_COUNT * S
 const STADIUM_EXCLUSION_RADIUS = STADIUM_OUTER_RADIUS + 6; // keep procedural trees/stones/bushes clear of it
 
 // The elevated fighting ring at dead center - kept human-scale on purpose (not doubled) so combat stays balanced
-const STADIUM_TILE_HALF = 9;          // half-width of the square tiled fighting platform
-const STADIUM_TILE_GRID = 9;          // tiles per side of the checkerboard
+const STADIUM_TILE_HALF = 13;         // half-width of the square tiled fighting platform (corner reach ~18.4, plaza radius is 22, so it stays clear of the seating tiers)
+const STADIUM_TILE_GRID = 13;         // tiles per side of the checkerboard (kept at ~2 units/tile to match the previous density)
 const STADIUM_TILE_HEIGHT = 1.4;      // how high the platform sits above the surrounding plaza
 const STADIUM_TILE_TOP_OFFSET = STADIUM_TILE_HEIGHT + 0.15; // standing height on top of the tiles
 const STADIUM_PLAZA_OFFSET = -0.05;   // standing height on the lower plaza floor (where a fall lands you)
@@ -74,7 +74,8 @@ function getTerrainHeight(x, z) {
 // so the GPU never has to submit draw calls for scenery way off in the distance.
 let RENDER_DISTANCE = 110; // overwritten by the graphics quality setting
 const cullTargets = []; // { node, x, z }
-function registerCullable(node, x, z) { cullTargets.push({ node, x, z }); }
+function registerCullable(node, x, z) { const entry = { node, x, z }; cullTargets.push(entry); return entry; }
+const bushPositions = []; // { x, z } for every spawned bush, used by animals to find something to graze on
 
 const groundMesh = BABYLON.MeshBuilder.CreateGround('ground', { width: worldSize, height: worldSize, subdivisions: 110, updatable: true }, scene);
 (function sculptTerrain() {
@@ -183,7 +184,7 @@ bushMat.specularColor = new BABYLON.Color3(0, 0, 0);
 
 let treeTemplates = []; // hidden root TransformNodes for each loaded tree GLB variant
 
-async function loadTreeVariant(filename) {
+async function loadTreeVariant(filename, extraYOffset = 0) {
     try {
         const result = await BABYLON.SceneLoader.ImportMeshAsync("", "objects/", filename, scene);
         const root = new BABYLON.TransformNode(filename + '_root', scene);
@@ -194,6 +195,7 @@ async function loadTreeVariant(filename) {
         function computeWorldBounds() {
             let min = null, max = null;
             meshList.forEach(m => {
+                if (m.refreshBoundingInfo) m.refreshBoundingInfo(true); // re-evaluate against actual skeleton pose, not a stale bind-pose box
                 m.computeWorldMatrix(true);
                 const info = m.getBoundingInfo();
                 const bMin = info.boundingBox.minimumWorld, bMax = info.boundingBox.maximumWorld;
@@ -210,6 +212,11 @@ async function loadTreeVariant(filename) {
             result.meshes.forEach(m => { if (m.parent === root) m.scaling.scaleInPlace(scaleFactor); });
             const rescaled = computeWorldBounds();
             result.meshes.forEach(m => { if (m.parent === root) m.position.y -= rescaled.min.y; });
+        }
+        if (extraYOffset !== 0) {
+            // Applied unconditionally (not just inside the auto-scale branch above) so it still works
+            // even if the automatic bounding-box detection didn't pick up the right base for this model
+            result.meshes.forEach(m => { if (m.parent === root) m.position.y -= extraYOffset; });
         }
         root.setEnabled(false);
         return root;
@@ -315,6 +322,7 @@ function spawnBush(x, z) {
         shadowGenerator.addShadowCaster(leaf2);
     }
     registerCullable(bushGroup, x, z);
+    bushPositions.push({ x, z });
 }
 
 function spawnHouse(id, x, z) {
@@ -351,7 +359,7 @@ function spawnHouse(id, x, z) {
 }
 
 async function initEnvironment() {
-    const loadedTrees = await Promise.all([loadTreeVariant("sakura.glb"), loadTreeVariant("old_tree.glb")]);
+    const loadedTrees = await Promise.all([loadTreeVariant("sakura.glb"), loadTreeVariant("old_tree.glb", 1.9)]);
     treeTemplates = loadedTrees.filter(t => t !== null);
 
     let objectCounter = 0;
@@ -366,6 +374,16 @@ async function initEnvironment() {
         else if(rng < 0.5) spawnStone(objectCounter++, randX, randZ);
         else spawnBush(randX, randZ); // bushes now make up the largest share (~50%)
     }
+
+    // Second pass: trees and bushes only, doubling their count while leaving houses/stones as originally spawned
+    for (let i = 0; i < 260; i++) {
+        const randX = (prng() - 0.5) * (worldSize - 20); const randZ = (prng() - 0.5) * (worldSize - 20);
+        if (Math.abs(randX) < 15 && Math.abs(randZ) < 15) continue;
+        if (Math.sqrt((randX - STADIUM_CENTER.x) ** 2 + (randZ - STADIUM_CENTER.z) ** 2) < STADIUM_EXCLUSION_RADIUS) continue;
+        if (Math.sqrt((randX - mountainPeaks[2].x) ** 2 + (randZ - mountainPeaks[2].z) ** 2) < 20) continue;
+        if (prng() < 0.36) spawnTree(objectCounter++, randX, randZ); // matches the original tree:bush ratio (~36:64)
+        else spawnBush(randX, randZ);
+    }
 }
 let environmentReady = false;
 initEnvironment().then(() => { environmentReady = true; buildMinimapBase(); });
@@ -376,6 +394,8 @@ const benchMat = makeStandardMaterial('benchMat', new BABYLON.Color3(0.55, 0.42,
 const stadiumWallMat = makeStandardMaterial('stadiumWallMat', new BABYLON.Color3(0.6, 0.58, 0.55));
 const tileLightMat = makeStandardMaterial('tileLightMat', new BABYLON.Color3(0.85, 0.82, 0.72));
 const tileDarkMat = makeStandardMaterial('tileDarkMat', new BABYLON.Color3(0.42, 0.38, 0.3));
+const stadiumGateGlowMat = makeUnlitMaterial('stadiumGateGlowMat', new BABYLON.Color3(0.9, 0.15, 0.7), 0.85);
+stadiumGateGlowMat.backFaceCulling = false;
 const crowdColors = [
     new BABYLON.Color3(0.85, 0.2, 0.2), new BABYLON.Color3(0.2, 0.4, 0.85), new BABYLON.Color3(0.9, 0.8, 0.2),
     new BABYLON.Color3(0.2, 0.75, 0.35), new BABYLON.Color3(0.85, 0.45, 0.15), new BABYLON.Color3(0.8, 0.8, 0.85)
@@ -487,6 +507,39 @@ function buildStadium() {
         shadowGenerator.addShadowCaster(wallSeg);
         registerCullable(wallSeg, wx, wz);
     }
+
+    // Entrance gate/door - the ONLY passable opening in the wall (collision already enforces this;
+    // this is the visual marker so it actually reads as "the door" rather than just a gap)
+    const gatePillarHeight = wallHeight + 2;
+    const gateEdgeA = Math.PI + STADIUM_ENTRANCE_HALF_ANGLE;
+    const gateEdgeB = Math.PI - STADIUM_ENTRANCE_HALF_ANGLE;
+    const gateAx = cx + Math.cos(gateEdgeA) * STADIUM_OUTER_RADIUS, gateAz = cz + Math.sin(gateEdgeA) * STADIUM_OUTER_RADIUS;
+    const gateBx = cx + Math.cos(gateEdgeB) * STADIUM_OUTER_RADIUS, gateBz = cz + Math.sin(gateEdgeB) * STADIUM_OUTER_RADIUS;
+    [[gateAx, gateAz], [gateBx, gateBz]].forEach(([gx, gz], i) => {
+        const pillar = BABYLON.MeshBuilder.CreateBox('gatePillar' + i, { width: 1.4, height: gatePillarHeight, depth: 1.4 }, scene);
+        pillar.position.set(gx, baseGroundY + gatePillarHeight / 2, gz);
+        pillar.material = stadiumWallMat;
+        shadowGenerator.addShadowCaster(pillar);
+        registerCullable(pillar, gx, gz);
+
+        const beacon = BABYLON.MeshBuilder.CreateSphere('gateBeacon' + i, { diameter: 1.1 }, scene);
+        beacon.position.set(gx, baseGroundY + gatePillarHeight + 0.4, gz);
+        beacon.material = stadiumGateGlowMat;
+        registerCullable(beacon, gx, gz);
+    });
+
+    // Glowing energy-field "door" spanning between the two pillars
+    const gateGapDist = Math.sqrt((gateAx - gateBx) ** 2 + (gateAz - gateBz) ** 2);
+    const gateDoor = BABYLON.MeshBuilder.CreatePlane('stadiumGateDoor', { width: gateGapDist * 0.94, height: gatePillarHeight * 0.9 }, scene);
+    gateDoor.position.set((gateAx + gateBx) / 2, baseGroundY + gatePillarHeight * 0.45, (gateAz + gateBz) / 2);
+    gateDoor.rotation.y = Math.atan2(gateBx - gateAx, gateBz - gateAz);
+    gateDoor.material = stadiumGateGlowMat;
+    registerCullable(gateDoor, (gateAx + gateBx) / 2, (gateAz + gateBz) / 2);
+
+    scene.registerBeforeRender(() => {
+        const t = performance.now() / 450;
+        stadiumGateGlowMat.emissiveColor.set(0.9, 0.1 + Math.sin(t) * 0.08, 0.65 + Math.sin(t * 1.4) * 0.2);
+    });
 }
 buildStadium();
 
@@ -536,6 +589,130 @@ function buildSpawnPortal() {
     registerCullable(portalGroup, SPAWN_MOUNTAIN.x, SPAWN_MOUNTAIN.z);
 }
 buildSpawnPortal();
+
+// --- ANIMALS: cows and goats that wander between bushes, graze a bit, then move to another one ---
+const animals = []; // { root, walkAnim, state, target, eatUntil, cullEntry }
+const animalTemplates = {}; // filename -> { root, walkAnim } (hidden source used for cloning)
+
+async function loadAnimalTemplate(filename, targetHeight) {
+    try {
+        const result = await BABYLON.SceneLoader.ImportMeshAsync("", "objects/", filename, scene);
+        const root = new BABYLON.TransformNode(filename + '_root', scene);
+        const meshList = result.meshes.filter(m => m.getTotalVertices && m.getTotalVertices() > 0);
+        result.meshes.forEach(m => { if (m.parent === null) m.parent = root; });
+        if (meshList.length === 0) { root.dispose(); return null; }
+
+        function computeWorldBounds() {
+            let min = null, max = null;
+            meshList.forEach(m => {
+                if (m.refreshBoundingInfo) m.refreshBoundingInfo(true);
+                m.computeWorldMatrix(true);
+                const info = m.getBoundingInfo();
+                const bMin = info.boundingBox.minimumWorld, bMax = info.boundingBox.maximumWorld;
+                min = min ? BABYLON.Vector3.Minimize(min, bMin) : bMin.clone();
+                max = max ? BABYLON.Vector3.Maximize(max, bMax) : bMax.clone();
+            });
+            return { min, max };
+        }
+        const bounds = computeWorldBounds();
+        const rawHeight = bounds.max.y - bounds.min.y;
+        if (rawHeight > 0.01) {
+            const scaleFactor = targetHeight / rawHeight;
+            result.meshes.forEach(m => { if (m.parent === root) m.scaling.scaleInPlace(scaleFactor); });
+            const rescaled = computeWorldBounds();
+            result.meshes.forEach(m => { if (m.parent === root) m.position.y -= rescaled.min.y; });
+        }
+        meshList.forEach(m => { shadowGenerator.addShadowCaster(m); m.receiveShadows = true; });
+        const walkAnim = result.animationGroups.find(g => /walk/i.test(g.name)) || result.animationGroups[0] || null;
+        if (walkAnim) walkAnim.stop();
+        root.setEnabled(false);
+        return { root, walkAnim };
+    } catch (e) {
+        console.warn(`Could not load ${filename} - skipping this animal type.`, e);
+        return null;
+    }
+}
+
+// Cloning a mesh hierarchy does NOT automatically clone its AnimationGroup (animations target specific
+// node instances). This retargets a walk animation onto a freshly cloned hierarchy by matching node names.
+function cloneWalkAnimForInstance(sourceAnim, clonedRoot) {
+    if (!sourceAnim) return null;
+    try {
+        const nameMap = {};
+        clonedRoot.getDescendants(false).forEach(n => { nameMap[n.name] = n; });
+        const newAnim = sourceAnim.clone(sourceAnim.name + '_' + clonedRoot.name, (oldTarget) => (oldTarget && nameMap[oldTarget.name]) || oldTarget);
+        newAnim.stop();
+        return newAnim;
+    } catch (e) {
+        return null; // the clone will just stand still instead of playing a walk cycle - not fatal
+    }
+}
+
+function pickGrazeTarget(fromX, fromZ) {
+    if (bushPositions.length === 0) return null;
+    const far = bushPositions.filter(b => (b.x - fromX) ** 2 + (b.z - fromZ) ** 2 > 4);
+    const pool = far.length > 0 ? far : bushPositions;
+    pool.sort((a, b) => ((a.x - fromX) ** 2 + (a.z - fromZ) ** 2) - ((b.x - fromX) ** 2 + (b.z - fromZ) ** 2));
+    const nearest = pool.slice(0, Math.min(5, pool.length)); // pick among the 5 nearest so they don't all beeline identically
+    return nearest[Math.floor(Math.random() * nearest.length)];
+}
+
+function spawnAnimal(templateKey, x, z) {
+    const template = animalTemplates[templateKey];
+    if (!template) return;
+    const clone = template.root.clone('animal_' + templateKey + '_' + x + '_' + z);
+    clone.setEnabled(true);
+    clone.position.set(x, getTerrainHeight(x, z), z);
+    const walkAnim = cloneWalkAnimForInstance(template.walkAnim, clone);
+    const cullEntry = registerCullable(clone, x, z);
+    animals.push({ root: clone, walkAnim, state: 'walking', target: pickGrazeTarget(x, z), eatUntil: 0, cullEntry, facingOffset: template.facingOffset || 0 });
+}
+
+const ANIMAL_SPEED = 2.2; // units/sec, slower than the player
+function updateAnimals(delta) {
+    const nowSec = performance.now() / 1000;
+    for (const a of animals) {
+        if (a.state === 'eating') {
+            if (nowSec >= a.eatUntil) { a.state = 'walking'; a.target = pickGrazeTarget(a.root.position.x, a.root.position.z); if (a.walkAnim) a.walkAnim.start(true); }
+            continue;
+        }
+        if (!a.target) { a.target = pickGrazeTarget(a.root.position.x, a.root.position.z); if (!a.target) continue; }
+        const dx = a.target.x - a.root.position.x; const dz = a.target.z - a.root.position.z;
+        const dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < 1.3) {
+            a.state = 'eating'; a.eatUntil = nowSec + 3 + Math.random() * 3;
+            if (a.walkAnim) a.walkAnim.stop();
+            continue;
+        }
+        const nx = dx / dist, nz = dz / dist; const moveDist = ANIMAL_SPEED * delta;
+        a.root.position.x += nx * moveDist; a.root.position.z += nz * moveDist;
+        a.root.position.y = getTerrainHeight(a.root.position.x, a.root.position.z);
+        a.root.rotation.y = Math.atan2(nx, nz) + a.facingOffset;
+        if (a.walkAnim && !a.walkAnim.isPlaying) a.walkAnim.start(true);
+        a.cullEntry.x = a.root.position.x; a.cullEntry.z = a.root.position.z; // keep the culling system tracking their live position
+    }
+}
+scene.registerBeforeRender(() => { if (animals.length > 0) updateAnimals(frameDeltaSeconds); });
+
+Promise.all([
+    loadAnimalTemplate('cow.glb', 1.3),
+    loadAnimalTemplate('goat.glb', 1.0)
+]).then(([cow, goat]) => {
+    if (cow) { cow.facingOffset = -Math.PI / 2; animalTemplates.cow = cow; } // model forward axis correction (was overcorrected the other way, causing a "moonwalk" look)
+    if (goat) animalTemplates.goat = goat;
+    const available = Object.keys(animalTemplates);
+    if (available.length === 0) return;
+
+    const ANIMAL_COUNT = 24;
+    for (let i = 0; i < ANIMAL_COUNT; i++) {
+        const ax = (prng() - 0.5) * (worldSize - 40); const az = (prng() - 0.5) * (worldSize - 40);
+        if (Math.abs(ax) < 15 && Math.abs(az) < 15) continue; // clear of spawn
+        if (Math.sqrt((ax - STADIUM_CENTER.x) ** 2 + (az - STADIUM_CENTER.z) ** 2) < STADIUM_EXCLUSION_RADIUS) continue; // clear of stadium
+        if (Math.sqrt((ax - mountainPeaks[2].x) ** 2 + (az - mountainPeaks[2].z) ** 2) < 20) continue; // clear of the spawn portal
+        const key = available[Math.floor(prng() * available.length)];
+        spawnAnimal(key, ax, az);
+    }
+});
 
 // Crowd cheering animation - a constant gentle bob/stretch, always active regardless of proximity
 scene.registerBeforeRender(() => {
@@ -664,7 +841,28 @@ function loadGLBCharacter(filename, charIndex) {
         const root = new BABYLON.TransformNode(filename + '_root', scene);
         const meshList = result.meshes.filter(m => m.getTotalVertices && m.getTotalVertices() > 0);
         result.meshes.forEach(m => { if (m.parent === null) m.parent = root; });
-        meshList.forEach(m => { shadowGenerator.addShadowCaster(m); m.receiveShadows = true; });
+        meshList.forEach(m => {
+            shadowGenerator.addShadowCaster(m); m.receiveShadows = true;
+            // Render every part unconditionally: some sub-meshes in these exports have inverted normals,
+            // so backface culling was hiding the wrong side of those pieces (missing neck, "eyes at the back", etc).
+            // Also bypass frustum culling so nothing gets dropped due to stale/incorrect bounding info after scaling.
+            if (m.material) {
+                const mats = m.material.subMaterials || [m.material];
+                mats.forEach(mat => {
+                    if (!mat) return;
+                    mat.backFaceCulling = false;
+                    // Alpha-BLEND requires back-to-front triangle sorting; combined with double-sided
+                    // rendering this was making the opaque body disappear behind hair from some angles.
+                    // Alpha-TEST is a hard cutoff (no blending, no sort-order dependency) - much safer here.
+                    if (mat.transparencyMode === BABYLON.Material.MATERIAL_ALPHABLEND || mat.alpha < 1) {
+                        mat.transparencyMode = BABYLON.Material.MATERIAL_ALPHATEST;
+                        if (mat.alphaCutOff !== undefined) mat.alphaCutOff = 0.4;
+                        mat.alpha = 1;
+                    }
+                });
+            }
+            m.alwaysSelectAsActiveMesh = true;
+        });
 
         function computeWorldBounds() {
             let min = null, max = null;
@@ -1167,7 +1365,7 @@ minimapContainer.addEventListener('click', (e) => {
 document.body.addEventListener('click', () => { if (minimapContainer.classList.contains('minimap-expanded')) minimapContainer.classList.remove('minimap-expanded'); });
 
 // --- 9. RENDER LOOP ---
-const speed = 15; const camDistance = 15; const CHEST_HEIGHT = 1.3; // speed is in units/second, scaled by delta below
+const speed = 15; const camDistance = 8; const CHEST_HEIGHT = 1.3; // speed is in units/second, scaled by delta below
 
 function animateCharacter(mesh, isMovingLocal, gestureData, delta) {
     if (!mesh) return;
@@ -1287,6 +1485,11 @@ scene.registerBeforeRender(() => {
                     nextX = STADIUM_CENTER.x + swx * clampRatio; nextZ = STADIUM_CENTER.z + swz * clampRatio;
                 }
             }
+
+            // World edge collision - simple axis clamp, keeps a safety margin before the true terrain edge
+            const WORLD_EDGE_LIMIT = worldSize / 2 - 5;
+            nextX = Math.max(-WORLD_EDGE_LIMIT, Math.min(WORLD_EDGE_LIMIT, nextX));
+            nextZ = Math.max(-WORLD_EDGE_LIMIT, Math.min(WORLD_EDGE_LIMIT, nextZ));
 
             playerMesh.position.x = nextX; playerMesh.position.z = nextZ;
             if (!playerMesh.metadata.gestureState) playerMesh.rotation.y = Math.atan2(normX, normZ);
