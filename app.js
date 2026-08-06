@@ -76,6 +76,7 @@ function getTerrainHeight(x, z) {
 let RENDER_DISTANCE = 110; // overwritten by the graphics quality setting
 const cullTargets = []; // { node, x, z }
 function registerCullable(node, x, z) { const entry = { node, x, z }; cullTargets.push(entry); return entry; }
+function unregisterCullable(entry) { const idx = cullTargets.indexOf(entry); if (idx >= 0) cullTargets.splice(idx, 1); }
 const bushPositions = []; // { x, z } for every spawned bush, used by animals to find something to graze on
 
 const groundMesh = BABYLON.MeshBuilder.CreateGround('ground', { width: worldSize, height: worldSize, subdivisions: 110, updatable: true }, scene);
@@ -184,6 +185,7 @@ bushMat.backFaceCulling = false; // visible from both sides since it's a thin le
 bushMat.specularColor = new BABYLON.Color3(0, 0, 0);
 
 let treeTemplates = []; // hidden root TransformNodes for each loaded tree GLB variant
+let oldTreeTemplate = null; // specifically old_tree.glb - used to force a consistently creepy look in the Magical Forest
 
 async function loadTreeVariant(filename, extraYOffset = 0) {
     try {
@@ -227,7 +229,7 @@ async function loadTreeVariant(filename, extraYOffset = 0) {
     }
 }
 
-function spawnTree(id, x, z) {
+function spawnTree(id, x, z, forceTemplate = null) {
     const groundY = getTerrainHeight(x, z); 
     const treeGroup = new BABYLON.TransformNode('tree_' + id, scene); 
     treeGroup.position.set(x, groundY, z);
@@ -235,8 +237,9 @@ function spawnTree(id, x, z) {
     treeGroup.scaling.set(scale, scale, scale);
 
     const treeMeshes = [];
-    if (treeTemplates.length > 0) {
-        const template = treeTemplates[Math.floor(prng() * treeTemplates.length)];
+    const pickedTemplate = forceTemplate || (treeTemplates.length > 0 ? treeTemplates[Math.floor(prng() * treeTemplates.length)] : null);
+    if (pickedTemplate) {
+        const template = pickedTemplate;
         const clone = template.clone("treeClone_" + id, treeGroup); // TransformNode.clone recursively clones the whole hierarchy
         clone.setEnabled(true);
         clone.rotation.y = prng() * Math.PI * 2;
@@ -361,6 +364,7 @@ function spawnHouse(id, x, z) {
 
 async function initEnvironment() {
     const loadedTrees = await Promise.all([loadTreeVariant("sakura.glb"), loadTreeVariant("old_tree.glb", 1.9)]);
+    oldTreeTemplate = loadedTrees[1];
     treeTemplates = loadedTrees.filter(t => t !== null);
 
     let objectCounter = 0;
@@ -387,7 +391,7 @@ async function initEnvironment() {
     }
 }
 let environmentReady = false;
-initEnvironment().then(() => { environmentReady = true; buildMinimapBase(); });
+initEnvironment().then(() => { environmentReady = true; buildMinimapBase(); buildForestEnvironment(); });
 
 // --- STADIUM ARENA: tournament stage + tiered audience + cheering crowd ---
 const arenaMat = makeStandardMaterial('arenaMat', new BABYLON.Color3(0.72, 0.68, 0.6));
@@ -625,9 +629,13 @@ async function loadAnimalTemplate(filename, targetHeight) {
         }
         meshList.forEach(m => { shadowGenerator.addShadowCaster(m); m.receiveShadows = true; });
         const walkAnim = result.animationGroups.find(g => /walk/i.test(g.name)) || result.animationGroups[0] || null;
+        const attackAnim = result.animationGroups.find(g => /attack|bite|bark|hit|strike|melee/i.test(g.name))
+            || result.animationGroups.find(g => g !== walkAnim) // fall back to any OTHER clip besides walk (likely the attack, even if unusually named)
+            || null;
         if (walkAnim) walkAnim.stop();
+        if (attackAnim) attackAnim.stop();
         root.setEnabled(false);
-        return { root, walkAnim };
+        return { root, walkAnim, attackAnim };
     } catch (e) {
         console.warn(`Could not load ${filename} - skipping this animal type.`, e);
         return null;
@@ -712,6 +720,202 @@ Promise.all([
         if (Math.sqrt((ax - mountainPeaks[2].x) ** 2 + (az - mountainPeaks[2].z) ** 2) < 20) continue; // clear of the spawn portal
         const key = available[Math.floor(prng() * available.length)];
         spawnAnimal(key, ax, az);
+    }
+});
+
+// --- MAGICAL FOREST: a separate creepy zone, reached through a door far from the stadium ---
+const FOREST_CENTER = { x: 2000, z: 0 }; // far outside the main map's bounds, so it never interferes with it
+const FOREST_RADIUS = 90;
+const FOREST_DOOR_MAIN = { x: 0, z: -115 }; // door location on the main map (edge, far from the stadium)
+const FOREST_MAIN_LANDING = { x: 0, z: -105 }; // where you appear back on the main map after returning
+const FOREST_RETURN_DOOR = { x: FOREST_CENTER.x, z: FOREST_CENTER.z + FOREST_RADIUS - 10 }; // door inside the forest
+const FOREST_ENTRY_LANDING = { x: FOREST_CENTER.x, z: FOREST_CENTER.z + FOREST_RADIUS - 20 }; // where you appear inside the forest
+
+function isInForestZone(x, z) {
+    return Math.sqrt((x - FOREST_CENTER.x) ** 2 + (z - FOREST_CENTER.z) ** 2) < FOREST_RADIUS + 15;
+}
+
+const forestGroundMat = makeStandardMaterial('forestGroundMat', new BABYLON.Color3(0.07, 0.09, 0.06));
+const forestDoorGlowMat = makeUnlitMaterial('forestDoorGlowMat', new BABYLON.Color3(0.55, 0.05, 0.75), 0.85);
+forestDoorGlowMat.backFaceCulling = false;
+
+function buildDoorStructure(x, z, facingX, facingZ, glowMat) {
+    const baseY = getTerrainHeight(x, z);
+    const group = new BABYLON.TransformNode('door_' + x + '_' + z, scene);
+    group.position.set(x, baseY, z);
+    group.rotation.y = Math.atan2(facingX, facingZ);
+
+    const frameMat = makeStandardMaterial('doorFrameMat_' + x + '_' + z, new BABYLON.Color3(0.1, 0.1, 0.12));
+    const pillarL = BABYLON.MeshBuilder.CreateBox('doorPillarL', { width: 0.5, height: 4.5, depth: 0.5 }, scene);
+    pillarL.position.set(-1.6, 2.25, 0); pillarL.material = frameMat; pillarL.parent = group;
+    shadowGenerator.addShadowCaster(pillarL);
+    const pillarR = pillarL.clone('doorPillarR'); pillarR.position.x = 1.6; pillarR.parent = group;
+    shadowGenerator.addShadowCaster(pillarR);
+    const lintel = BABYLON.MeshBuilder.CreateBox('doorLintel', { width: 3.7, height: 0.5, depth: 0.5 }, scene);
+    lintel.position.set(0, 4.5, 0); lintel.material = frameMat; lintel.parent = group;
+    shadowGenerator.addShadowCaster(lintel);
+
+    const glow = BABYLON.MeshBuilder.CreatePlane('doorGlow', { width: 2.9, height: 4 }, scene);
+    glow.position.set(0, 2.25, 0.02); glow.material = glowMat; glow.parent = group;
+
+    registerCullable(group, x, z);
+    return group;
+}
+
+function buildForestGround() {
+    const groundSize = FOREST_RADIUS * 2 + 20;
+    const fGround = BABYLON.MeshBuilder.CreateGround('forestGround', { width: groundSize, height: groundSize, subdivisions: 60 }, scene);
+    fGround.position.set(FOREST_CENTER.x, 0, FOREST_CENTER.z);
+    const positions = fGround.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    for (let i = 0; i < positions.length; i += 3) {
+        positions[i + 1] = getTerrainHeight(positions[i] + FOREST_CENTER.x, positions[i + 2] + FOREST_CENTER.z);
+    }
+    fGround.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions);
+    fGround.createNormals(true);
+    fGround.material = forestGroundMat;
+    fGround.receiveShadows = true;
+}
+
+function buildForestEnvironment() {
+    buildForestGround();
+    buildDoorStructure(FOREST_DOOR_MAIN.x, FOREST_DOOR_MAIN.z, 0, 1, forestDoorGlowMat); // faces into the main map
+    buildDoorStructure(FOREST_RETURN_DOOR.x, FOREST_RETURN_DOOR.z, 0, -1, forestDoorGlowMat); // faces back out toward the main map direction
+
+    let forestObjCounter = 90000; // high offset so ids never collide with the main map's destructibles
+    const denseCount = 220;
+    for (let i = 0; i < denseCount; i++) {
+        const angle = prng() * Math.PI * 2; const dist = prng() * (FOREST_RADIUS - 8);
+        const fx = FOREST_CENTER.x + Math.cos(angle) * dist; const fz = FOREST_CENTER.z + Math.sin(angle) * dist;
+        if (Math.sqrt((fx - FOREST_ENTRY_LANDING.x) ** 2 + (fz - FOREST_ENTRY_LANDING.z) ** 2) < 8) continue; // keep the landing spot clear
+        const rng = prng();
+        if (rng < 0.55) spawnTree(forestObjCounter++, fx, fz, oldTreeTemplate); // old, gnarled trees only - no cherry blossoms here
+        else if (rng < 0.8) spawnStone(forestObjCounter++, fx, fz);
+        else spawnBush(fx, fz);
+    }
+}
+
+// --- Forest monsters: chase and attack the player when in range ---
+const monsters = [];
+let monsterTemplate = null;
+const MONSTER_DETECT_RANGE = 18;
+const MONSTER_ATTACK_RANGE = 2.2;
+const MONSTER_SPEED = 3.2;
+const MONSTER_ATTACK_DAMAGE = 1;
+const MONSTER_ATTACK_COOLDOWN = 1.5;
+
+const MONSTER_MAX_HP = 6;
+function spawnMonster(x, z) {
+    if (!monsterTemplate) return;
+    const clone = monsterTemplate.root.clone('monster_' + x + '_' + z);
+    clone.setEnabled(true);
+    clone.position.set(x, getTerrainHeight(x, z), z);
+    const walkAnim = cloneWalkAnimForInstance(monsterTemplate.walkAnim, clone);
+    const attackAnim = cloneWalkAnimForInstance(monsterTemplate.attackAnim, clone);
+    const cullEntry = registerCullable(clone, x, z);
+    clone.metadata = {};
+    createFloatingHPBar(clone);
+    const monster = { root: clone, walkAnim, attackAnim, cullEntry, lastAttackTime: 0, isAttacking: false, hp: MONSTER_MAX_HP };
+    updateFloatingHPBar(clone, monster.hp, MONSTER_MAX_HP);
+    monsters.push(monster);
+}
+
+function damageMonster(monster, damage) {
+    if (monster.hp <= 0) return;
+    monster.hp = Math.max(0, monster.hp - damage);
+    updateFloatingHPBar(monster.root, monster.hp, MONSTER_MAX_HP);
+    playImpactSound();
+    if (monster.hp <= 0) {
+        unregisterCullable(monster.cullEntry);
+        monster.root.dispose();
+        const idx = monsters.indexOf(monster);
+        if (idx >= 0) monsters.splice(idx, 1);
+    } else {
+        // brief hit reaction so damage feels registered even without a dedicated hit-react animation
+        monster.root.scaling.scaleInPlace(1.12);
+        setTimeout(() => { if (monster.hp > 0) monster.root.scaling.scaleInPlace(1 / 1.12); }, 120);
+    }
+}
+
+function updateMonsters(delta) {
+    if (!playerMesh || monsters.length === 0) return;
+    const nowSec = performance.now() / 1000;
+    for (const m of monsters) {
+        // Let an in-progress attack animation finish before resuming normal chase/movement behavior
+        if (m.isAttacking) {
+            if (m.attackAnim && m.attackAnim.isPlaying) { m.cullEntry.x = m.root.position.x; m.cullEntry.z = m.root.position.z; continue; }
+            m.isAttacking = false;
+        }
+
+        const dx = playerMesh.position.x - m.root.position.x; const dz = playerMesh.position.z - m.root.position.z;
+        const dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < MONSTER_DETECT_RANGE && dist > 0.01) {
+            m.root.rotation.y = Math.atan2(dx, dz); // always face the player once alerted
+            if (dist > MONSTER_ATTACK_RANGE) {
+                const nx = dx / dist, nz = dz / dist; const moveDist = MONSTER_SPEED * delta;
+                m.root.position.x += nx * moveDist; m.root.position.z += nz * moveDist;
+                m.root.position.y = getTerrainHeight(m.root.position.x, m.root.position.z);
+                if (m.walkAnim && !m.walkAnim.isPlaying) m.walkAnim.start(true);
+            } else {
+                if (m.walkAnim && m.walkAnim.isPlaying) m.walkAnim.stop();
+                if (nowSec - m.lastAttackTime > MONSTER_ATTACK_COOLDOWN) {
+                    m.lastAttackTime = nowSec;
+                    if (m.attackAnim) {
+                        m.isAttacking = true;
+                        m.attackAnim.start(false, 1.0);
+                        setTimeout(() => takeDamage(MONSTER_ATTACK_DAMAGE), 350); // roughly sync damage with the animation's impact
+                    } else {
+                        takeDamage(MONSTER_ATTACK_DAMAGE); // no attack clip found in this model - deal damage immediately as before
+                    }
+                }
+            }
+        } else if (m.walkAnim && m.walkAnim.isPlaying) { m.walkAnim.stop(); }
+        m.cullEntry.x = m.root.position.x; m.cullEntry.z = m.root.position.z;
+    }
+}
+scene.registerBeforeRender(() => { if (monsters.length > 0) updateMonsters(frameDeltaSeconds); });
+
+// --- Door teleport triggers + zone-based atmosphere swap ---
+let lastTeleportTime = 0;
+const TELEPORT_COOLDOWN = 2;
+function updateForestDoors() {
+    if (!playerMesh) return;
+    const nowSec = performance.now() / 1000;
+    if (nowSec - lastTeleportTime < TELEPORT_COOLDOWN) return;
+    const px = playerMesh.position.x, pz = playerMesh.position.z;
+
+    if (Math.sqrt((px - FOREST_DOOR_MAIN.x) ** 2 + (pz - FOREST_DOOR_MAIN.z) ** 2) < 3) {
+        playerMesh.position.set(FOREST_ENTRY_LANDING.x, getTerrainHeight(FOREST_ENTRY_LANDING.x, FOREST_ENTRY_LANDING.z), FOREST_ENTRY_LANDING.z);
+        lastTeleportTime = nowSec; return;
+    }
+    if (Math.sqrt((px - FOREST_RETURN_DOOR.x) ** 2 + (pz - FOREST_RETURN_DOOR.z) ** 2) < 3) {
+        playerMesh.position.set(FOREST_MAIN_LANDING.x, getTerrainHeight(FOREST_MAIN_LANDING.x, FOREST_MAIN_LANDING.z), FOREST_MAIN_LANDING.z);
+        lastTeleportTime = nowSec; return;
+    }
+}
+scene.registerBeforeRender(updateForestDoors);
+
+const NORMAL_ATMOSPHERE = { fogColor: new BABYLON.Color3(0.53, 0.72, 0.85), fogDensity: 0.012, clearColor: new BABYLON.Color4(0.53, 0.72, 0.85, 1), hemi: 0.55, sun: 0.9 };
+const FOREST_ATMOSPHERE = { fogColor: new BABYLON.Color3(0.04, 0.04, 0.06), fogDensity: 0.035, clearColor: new BABYLON.Color4(0.04, 0.04, 0.06, 1), hemi: 0.16, sun: 0.12 };
+let wasInForestZone = false;
+function updateZoneAtmosphere() {
+    if (!playerMesh) return;
+    const nowInForest = isInForestZone(playerMesh.position.x, playerMesh.position.z);
+    if (nowInForest !== wasInForestZone) {
+        const preset = nowInForest ? FOREST_ATMOSPHERE : NORMAL_ATMOSPHERE;
+        scene.fogColor = preset.fogColor; scene.fogDensity = preset.fogDensity; scene.clearColor = preset.clearColor;
+        hemiLight.intensity = preset.hemi; sunLight.intensity = preset.sun;
+        wasInForestZone = nowInForest;
+    }
+}
+scene.registerBeforeRender(updateZoneAtmosphere);
+
+loadAnimalTemplate('monster.glb', 2.2).then(template => {
+    if (!template) { console.warn('monster.glb failed to load - the Magical Forest will be monster-free for now.'); return; }
+    monsterTemplate = template;
+    const MONSTER_COUNT = 16;
+    for (let i = 0; i < MONSTER_COUNT; i++) {
+        const angle = prng() * Math.PI * 2; const dist = 15 + prng() * (FOREST_RADIUS - 25);
+        spawnMonster(FOREST_CENTER.x + Math.cos(angle) * dist, FOREST_CENTER.z + Math.sin(angle) * dist);
     }
 });
 
@@ -814,16 +1018,16 @@ function createFloatingHPBar(parentMesh) {
     parentMesh.metadata.hpFill = fill;
 }
 
-function updateFloatingHPBar(mesh, currentHp) {
+function updateFloatingHPBar(mesh, currentHp, maxHp = MAX_HP) {
     if (!mesh || !mesh.metadata || !mesh.metadata.hpFill) return;
-    const pct = Math.max(0, Math.min(1, currentHp / MAX_HP));
+    const pct = Math.max(0, Math.min(1, currentHp / maxHp));
     mesh.metadata.hpFill.scaling.x = pct; mesh.metadata.hpFill.position.x = -(1.45 - (1.45 * pct)) / 2; 
     mesh.metadata.hpFill.material.emissiveColor = pct < 0.4 ? new BABYLON.Color3(0.9, 0.2, 0.2) : new BABYLON.Color3(0.2, 0.9, 0.2);
 }
 
 function takeDamage(amount) {
     playerHP = Math.max(0, playerHP - amount); updateFloatingHPBar(playerMesh, playerHP); playImpactSound();
-    if (playerHP <= 0) { alert("You were defeated! Respawning with 10 HP..."); playerHP = MAX_HP; updateFloatingHPBar(playerMesh, playerHP); playerMesh.position.set(0, getTerrainHeight(0, 0), 0); }
+    if (playerHP <= 0) { alert("You were defeated! Respawning..."); playerHP = MAX_HP; updateFloatingHPBar(playerMesh, playerHP); playerMesh.position.copyFrom(getSpawnPoint()); }
 }
 
 function attachWeapon(rightArmPivot, leftArmPivot, weaponType, shadowList) {
@@ -949,12 +1153,13 @@ function loadCharacter(index) {
     if (character.isGLB) {
         loadGLBCharacter(character.glbFile, index).then(template => {
             if (!template) { alert(character.name + " model failed to load (check /objects/" + character.glbFile + ") - staying on your current character."); return; }
-            let oldPos = getSpawnPoint(); if (playerMesh) oldPos = playerMesh.position.clone();
+            let oldPos = getSpawnPoint(); let oldRotY = 0; if (playerMesh) { oldPos = playerMesh.position.clone(); oldRotY = playerMesh.rotation.y; }
             releasePlayerMesh(playerMesh);
             playerMesh = template.root;
             playerMesh.setEnabled(true);
             playerMesh.position.copyFrom(oldPos);
             playerMesh.rotation.x = 0;
+            playerMesh.rotation.y = oldRotY;
             playerMesh.metadata.gestureState = null;
             playerMesh.metadata.activeGestureAnim = null;
             activeCharIndex = index; updateFloatingHPBar(playerMesh, playerHP);
@@ -962,13 +1167,14 @@ function loadCharacter(index) {
         });
         return;
     }
-    let oldPos = getSpawnPoint(); if (playerMesh) oldPos = playerMesh.position.clone();
+    let oldPos = getSpawnPoint(); let oldRotY = 0; if (playerMesh) { oldPos = playerMesh.position.clone(); oldRotY = playerMesh.rotation.y; }
     releasePlayerMesh(playerMesh);
-    playerMesh = buildCharacterModel(index); playerMesh.position.copyFrom(oldPos); activeCharIndex = index; updateFloatingHPBar(playerMesh, playerHP);
+    playerMesh = buildCharacterModel(index); playerMesh.position.copyFrom(oldPos); playerMesh.rotation.y = oldRotY; activeCharIndex = index; updateFloatingHPBar(playerMesh, playerHP);
     document.querySelectorAll('.char-btn').forEach(btn => btn.classList.remove('active')); document.querySelector(`.char-btn[data-char="${index}"]`).classList.add('active');
 }
-loadCharacter(0);
+loadCharacter(0); // synchronous placeholder so playerMesh exists immediately for camera/render setup
 playerMesh.rotation.y = Math.atan2(spawnDirX, spawnDirZ); // face away from the portal, looking down the mountain
+loadCharacter(5); // then swap to Nerd as the default starting character (async since it's a GLB character)
 
 // --- AUDIO SYSTEM ---
 let audioCtx = null;
@@ -997,7 +1203,7 @@ function triggerCooldown(id) {
     overlay.style.display = 'flex'; overlay.innerText = timeLeft;
     const interval = setInterval(() => { timeLeft--; if (timeLeft <= 0) { clearInterval(interval); cooldowns[id].active = false; overlay.style.display = 'none'; } else overlay.innerText = timeLeft; }, 1000); return true;
 }
-const MAX_MANA = 100; const JUMP_COST = MAX_MANA / 4; const MANA_REGEN_PER_SEC = (MAX_MANA / 4) / 30;
+const MAX_MANA = 100; const JUMP_COST = MAX_MANA / 4; const MANA_REGEN_PER_SEC = ((MAX_MANA / 4) / 30) * 2; // regen rate doubled for more frequent jumping
 let mana = MAX_MANA; let velocityY = 0; let isJumping = false;
 const manaFillEl = document.getElementById('mana-fill');
 function updateManaUI() { manaFillEl.style.height = Math.max(0, Math.min(100, (mana / MAX_MANA) * 100)) + '%'; document.getElementById('btn-jump').classList.toggle('no-mana', mana < JUMP_COST - 0.001); }
@@ -1031,6 +1237,9 @@ function fireStun() {
                         sendDirectMessage(id, { type: 'HIT', damage: 1 }); this.life = 30; break;
                     }
                 }
+                for (const monster of monsters) {
+                    if (Math.sqrt(Math.pow(this.mesh.position.x - monster.root.position.x, 2) + Math.pow(this.mesh.position.z - monster.root.position.z, 2)) < 1.5) { damageMonster(monster, 1); this.life = 30; break; }
+                }
             } else { this.mesh.scaling.scaleInPlace(1.1); this.mesh.material.alpha -= 0.1; } return this.life >= this.maxLife;
         }
     });
@@ -1049,6 +1258,11 @@ function fireAoE() {
                 if (!hitObjects.has(obj)) {
                     const objX = obj.node.position.x + (obj.offsetX || 0); const objZ = obj.node.position.z + (obj.offsetZ || 0);
                     if (Math.sqrt(Math.pow(ring.position.x - objX, 2) + Math.pow(ring.position.z - objZ, 2)) < ringScale * 1.0 + obj.radius) { damageDestructible(obj, 2); hitObjects.add(obj); }
+                }
+            }
+            for (const monster of [...monsters]) {
+                if (!hitObjects.has(monster) && Math.sqrt(Math.pow(ring.position.x - monster.root.position.x, 2) + Math.pow(ring.position.z - monster.root.position.z, 2)) < ringScale * 1.0 + 1) {
+                    damageMonster(monster, 2); hitObjects.add(monster);
                 }
             }
             if (this.life === 15) {
@@ -1075,6 +1289,9 @@ function fireEnhance() {
                     if (rPlayer.mesh && rPlayer.mesh.isEnabled() && BABYLON.Vector3.Distance(this.mesh.position, rPlayer.mesh.position) < 6) {
                         sendDirectMessage(id, { type: 'HIT', damage: 3 });
                     }
+                }
+                for (const monster of [...monsters]) {
+                    if (BABYLON.Vector3.Distance(this.mesh.position, monster.root.position) < 6) damageMonster(monster, 3);
                 }
             }
             return this.life >= this.maxLife;
@@ -1111,8 +1328,31 @@ let peer = null;
 const MAX_PLAYERS = 100;
 
 function initPeerJS() {
-    const randomId = 'hero-' + Math.floor(1000 + Math.random() * 9000); peer = new Peer(randomId);
+    const randomId = 'hero-' + Math.floor(1000 + Math.random() * 9000);
+    peer = new Peer(randomId, {
+        config: {
+            iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' },
+                // TURN relay fallback - needed for mobile/cellular connections behind carrier-grade NAT,
+                // where STUN alone can't establish a direct peer connection. This is a free/shared public
+                // TURN server (openrelay.metered.ca) meant for testing; for production reliability at scale,
+                // swap in your own TURN credentials (Metered, Twilio, or a self-hosted coturn instance).
+                { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+                { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+                { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+            ]
+        }
+    });
     peer.on('open', (id) => document.getElementById('my-peer-id').innerText = id);
+    peer.on('error', (err) => {
+        console.warn('PeerJS error:', err.type, err);
+        const statusEl = document.getElementById('connection-status');
+        if (err.type === 'peer-unavailable') { statusEl.innerText = 'Host ID not found. Check the ID and try again.'; }
+        else if (err.type === 'network' || err.type === 'server-error') { statusEl.innerText = 'Connection issue - retrying...'; setTimeout(() => { if (peer.disconnected) peer.reconnect(); }, 2000); }
+        else { statusEl.innerText = 'Connection error: ' + err.type; }
+    });
+    peer.on('disconnected', () => { console.warn('PeerJS disconnected from signaling server, attempting reconnect...'); setTimeout(() => peer.reconnect(), 1500); });
     peer.on('connection', (conn) => {
         if (remotePlayers.size >= MAX_PLAYERS) {
             conn.on('open', () => { conn.send({ type: 'DECLINE' }); conn.close(); });
@@ -1128,7 +1368,16 @@ initPeerJS();
 
 document.getElementById('btn-connect').addEventListener('click', () => {
     const targetId = document.getElementById('target-peer-id').value.trim(); if (!targetId) return alert('Please enter a host user ID!');
-    document.getElementById('connection-status').innerText = "Requesting host approval..."; const conn = peer.connect(targetId); setupClientConnection(conn);
+    const statusEl = document.getElementById('connection-status');
+    statusEl.innerText = "Requesting host approval...";
+    const conn = peer.connect(targetId, { reliable: true });
+    setupClientConnection(conn);
+
+    const connectTimeout = setTimeout(() => {
+        if (!conn.open) { statusEl.innerText = "Connection timed out. Check the ID, your network, and try again."; conn.close(); }
+    }, 15000); // mobile/cellular NAT traversal can be slow - give it a real window before giving up
+    conn.on('open', () => clearTimeout(connectTimeout));
+    conn.on('error', () => clearTimeout(connectTimeout));
 });
 
 function broadcastToAll(data, excludePeerId = null) {
@@ -1387,7 +1636,7 @@ minimapContainer.addEventListener('click', (e) => {
 document.body.addEventListener('click', () => { if (minimapContainer.classList.contains('minimap-expanded')) minimapContainer.classList.remove('minimap-expanded'); });
 
 // --- 9. RENDER LOOP ---
-const speed = 15; const camDistance = 8; const CHEST_HEIGHT = 1.3; // speed is in units/second, scaled by delta below
+const speed = 7.5; const camDistance = 8; const CHEST_HEIGHT = 1.3; // speed is in units/second, scaled by delta below (2x slower than before)
 
 function animateCharacter(mesh, isMovingLocal, gestureData, delta) {
     if (!mesh) return;
@@ -1508,10 +1757,20 @@ scene.registerBeforeRender(() => {
                 }
             }
 
-            // World edge collision - simple axis clamp, keeps a safety margin before the true terrain edge
-            const WORLD_EDGE_LIMIT = worldSize / 2 - 5;
-            nextX = Math.max(-WORLD_EDGE_LIMIT, Math.min(WORLD_EDGE_LIMIT, nextX));
-            nextZ = Math.max(-WORLD_EDGE_LIMIT, Math.min(WORLD_EDGE_LIMIT, nextZ));
+            // World edge collision - separate bounds for the main map vs the Magical Forest zone
+            if (isInForestZone(nextX, nextZ) || isInForestZone(playerMesh.position.x, playerMesh.position.z)) {
+                const fdx = nextX - FOREST_CENTER.x, fdz = nextZ - FOREST_CENTER.z;
+                const fDist = Math.sqrt(fdx * fdx + fdz * fdz);
+                const forestEdge = FOREST_RADIUS - 5;
+                if (fDist > forestEdge) {
+                    const ratio = forestEdge / fDist;
+                    nextX = FOREST_CENTER.x + fdx * ratio; nextZ = FOREST_CENTER.z + fdz * ratio;
+                }
+            } else {
+                const WORLD_EDGE_LIMIT = worldSize / 2 - 5;
+                nextX = Math.max(-WORLD_EDGE_LIMIT, Math.min(WORLD_EDGE_LIMIT, nextX));
+                nextZ = Math.max(-WORLD_EDGE_LIMIT, Math.min(WORLD_EDGE_LIMIT, nextZ));
+            }
 
             playerMesh.position.x = nextX; playerMesh.position.z = nextZ;
             if (!playerMesh.metadata.gestureState) playerMesh.rotation.y = Math.atan2(normX, normZ);
@@ -1618,7 +1877,26 @@ scene.registerBeforeRender(() => {
 let gameReady = false;
 const loadingScreenEl = document.getElementById('loading-screen');
 const loadingStatusEl = document.getElementById('loading-status');
+const loadingPercentEl = document.getElementById('loading-percent');
+const loadingFillEl = document.getElementById('loading-progress-fill');
+
+let peakWaitingItems = 0;
+let lastDisplayedPct = 0;
+function computeLoadingPercent() {
+    const remaining = scene.getWaitingItemsCount ? scene.getWaitingItemsCount() : 0;
+    if (remaining > peakWaitingItems) peakWaitingItems = remaining;
+    let pct = environmentReady ? 55 : 15; // world generation is the first big chunk of work
+    pct += peakWaitingItems > 0 ? 35 * (1 - remaining / peakWaitingItems) : 35; // texture/mesh readiness
+    if (environmentReady && remaining === 0) pct = 100;
+    pct = Math.max(pct, lastDisplayedPct); // never tick backward, even if new assets start loading later
+    lastDisplayedPct = pct;
+    return Math.round(Math.min(100, pct));
+}
+
 const loadingPoll = setInterval(() => {
+    const pct = computeLoadingPercent();
+    if (loadingPercentEl) loadingPercentEl.innerText = pct + '%';
+    if (loadingFillEl) loadingFillEl.style.width = pct + '%';
     if (loadingStatusEl) {
         const remaining = scene.getWaitingItemsCount ? scene.getWaitingItemsCount() : 0;
         loadingStatusEl.innerText = !environmentReady ? 'Building the world...' : (remaining > 0 ? `Loading assets... (${remaining} left)` : 'Finalizing...');
@@ -1629,6 +1907,8 @@ function checkGameReady() {
     if (environmentReady && scene.isReady()) {
         clearInterval(loadingPoll);
         gameReady = true;
+        if (loadingPercentEl) loadingPercentEl.innerText = '100%';
+        if (loadingFillEl) loadingFillEl.style.width = '100%';
         if (loadingScreenEl) { loadingScreenEl.style.opacity = '0'; setTimeout(() => { loadingScreenEl.style.display = 'none'; }, 400); }
     } else {
         requestAnimationFrame(checkGameReady);

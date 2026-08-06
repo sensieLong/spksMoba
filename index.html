@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Elemental RPG Web Game</title>
+    <title>Spiokoks Moba</title>
     <link rel="stylesheet" href="./style.css">
     
     <!-- Babylon.js Main & GLTF Loader CDN -->
@@ -17,8 +17,10 @@
     <!-- Loading Screen -->
     <div id="loading-screen">
         <div class="loading-content">
-            <div class="loading-title">Elemental RPG</div>
+            <div class="loading-title">Spiokoks Moba</div>
             <div class="loading-spinner"></div>
+            <div id="loading-progress-bar"><div id="loading-progress-fill"></div></div>
+            <div id="loading-percent">0%</div>
             <div id="loading-status">Loading assets...</div>
         </div>
     </div>
@@ -68,12 +70,12 @@
             <div class="settings-section">
                 <h4>Character</h4>
                 <div id="character-selection">
-                    <button class="char-btn active" data-char="0">Bulakdat (Fire)</button>
+                    <button class="char-btn" data-char="0">Bulakdat (Fire)</button>
                     <button class="char-btn" data-char="1">Coring (Water)</button>
                     <button class="char-btn" data-char="2">Kolungo (Earth)</button>
                     <button class="char-btn" data-char="3">Tipaklong (Air)</button>
                     <button class="char-btn" data-char="4">Blacksmith (Steel) [test]</button>
-                    <button class="char-btn" data-char="5">Nerd (Steel) [test]</button>
+                    <button class="char-btn active" data-char="5">Nerd (Steel) [test]</button>
                 </div>
             </div>
         </div>

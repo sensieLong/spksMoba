@@ -21,14 +21,23 @@
 #loading-screen {
     position: fixed;
     top: 0; left: 0; width: 100vw; height: 100vh;
-    background: #0a0a0a;
+    background-color: #0a0a0a;
+    background-image: url('objects/spksMobaBanner.png');
+    background-size: cover;
+    background-position: center;
     display: flex;
     justify-content: center;
     align-items: center;
     z-index: 100000;
     transition: opacity 0.4s ease;
 }
-.loading-content { text-align: center; color: white; }
+.loading-content {
+    text-align: center;
+    color: white;
+    background: rgba(0, 0, 0, 0.55);
+    padding: 24px 40px;
+    border-radius: 16px;
+}
 .loading-title { font-size: 26px; font-weight: bold; letter-spacing: 2px; margin-bottom: 20px; color: #00e5ff; text-shadow: 0 0 12px rgba(0,229,255,0.6); }
 .loading-spinner {
     width: 48px; height: 48px; margin: 0 auto 16px;
@@ -38,6 +47,23 @@
     animation: spin 0.9s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+#loading-progress-bar {
+    width: 220px;
+    height: 10px;
+    margin: 6px auto 8px;
+    background: rgba(255,255,255,0.12);
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid rgba(0,229,255,0.3);
+}
+#loading-progress-fill {
+    width: 0%;
+    height: 100%;
+    background: linear-gradient(90deg, #00838f, #00e5ff);
+    box-shadow: 0 0 8px rgba(0,229,255,0.7);
+    transition: width 0.25s ease;
+}
+#loading-percent { font-size: 13px; font-weight: bold; color: #00e5ff; margin-bottom: 4px; }
 #loading-status { font-size: 13px; color: #aaa; }
 
 * {
@@ -223,8 +249,8 @@ body {
 /* Minimap: small + translucent top-center, tap to enlarge 3x + opaque */
 #minimap-container {
     position: absolute;
-    top: 60px;
-    left: 10px;
+    top: 10px;
+    right: 10px;
     width: 100px;
     height: 100px;
     border-radius: 50%;
