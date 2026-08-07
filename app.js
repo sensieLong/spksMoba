@@ -36,6 +36,18 @@ function prng() {
     mapSeed = (mapSeed * 16807) % 2147483647;
     return (mapSeed - 1) / 2147483646;
 }
+// Independent seeded RNGs for spawn systems whose timing depends on separate network fetches (GLB models).
+// Since those fetches can resolve in a different relative order per client/session, sharing the single
+// mutating prng()/mapSeed counter across them would desync world state between players. Each of these
+// gets its own isolated counter instead, so their output only depends on a fixed seed + call count -
+// guaranteed identical across every client regardless of network timing.
+function makeSeededRng(seed) {
+    let s = seed;
+    return function () { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+}
+const monsterRng = makeSeededRng(918273645);
+const animalRng = makeSeededRng(384756123);
+const forestRng = makeSeededRng(564738291);
 
 const worldSize = 250;
 const mountainPeaks = [ { x: 75, z: 75, r: 45, h: 22 }, { x: -75, z: 75, r: 45, h: 19 }, { x: 75, z: -75, r: 45, h: 24 }, { x: -75, z: -75, r: 45, h: 20 } ];
@@ -714,11 +726,11 @@ Promise.all([
 
     const ANIMAL_COUNT = 24;
     for (let i = 0; i < ANIMAL_COUNT; i++) {
-        const ax = (prng() - 0.5) * (worldSize - 40); const az = (prng() - 0.5) * (worldSize - 40);
+        const ax = (animalRng() - 0.5) * (worldSize - 40); const az = (animalRng() - 0.5) * (worldSize - 40);
         if (Math.abs(ax) < 15 && Math.abs(az) < 15) continue; // clear of spawn
         if (Math.sqrt((ax - STADIUM_CENTER.x) ** 2 + (az - STADIUM_CENTER.z) ** 2) < STADIUM_EXCLUSION_RADIUS) continue; // clear of stadium
         if (Math.sqrt((ax - mountainPeaks[2].x) ** 2 + (az - mountainPeaks[2].z) ** 2) < 20) continue; // clear of the spawn portal
-        const key = available[Math.floor(prng() * available.length)];
+        const key = available[Math.floor(animalRng() * available.length)];
         spawnAnimal(key, ax, az);
     }
 });
@@ -784,10 +796,10 @@ function buildForestEnvironment() {
     let forestObjCounter = 90000; // high offset so ids never collide with the main map's destructibles
     const denseCount = 220;
     for (let i = 0; i < denseCount; i++) {
-        const angle = prng() * Math.PI * 2; const dist = prng() * (FOREST_RADIUS - 8);
+        const angle = forestRng() * Math.PI * 2; const dist = forestRng() * (FOREST_RADIUS - 8);
         const fx = FOREST_CENTER.x + Math.cos(angle) * dist; const fz = FOREST_CENTER.z + Math.sin(angle) * dist;
         if (Math.sqrt((fx - FOREST_ENTRY_LANDING.x) ** 2 + (fz - FOREST_ENTRY_LANDING.z) ** 2) < 8) continue; // keep the landing spot clear
-        const rng = prng();
+        const rng = forestRng();
         if (rng < 0.55) spawnTree(forestObjCounter++, fx, fz, oldTreeTemplate); // old, gnarled trees only - no cherry blossoms here
         else if (rng < 0.8) spawnStone(forestObjCounter++, fx, fz);
         else spawnBush(fx, fz);
@@ -812,11 +824,17 @@ function spawnMonster(x, z) {
     const walkAnim = cloneWalkAnimForInstance(monsterTemplate.walkAnim, clone);
     const attackAnim = cloneWalkAnimForInstance(monsterTemplate.attackAnim, clone);
     const cullEntry = registerCullable(clone, x, z);
-    clone.metadata = {};
+    clone.metadata = { isMonster: true };
     createFloatingHPBar(clone);
     const monster = { root: clone, walkAnim, attackAnim, cullEntry, lastAttackTime: 0, isAttacking: false, hp: MONSTER_MAX_HP };
     updateFloatingHPBar(clone, monster.hp, MONSTER_MAX_HP);
     monsters.push(monster);
+}
+
+// Brief scale-pulse used both when a monster takes damage AND (as a fallback) when it attacks without its own attack clip
+function pulseMonster(monster) {
+    monster.root.scaling.scaleInPlace(1.12);
+    setTimeout(() => { if (monster.hp > 0) monster.root.scaling.scaleInPlace(1 / 1.12); }, 120);
 }
 
 function damageMonster(monster, damage) {
@@ -830,19 +848,30 @@ function damageMonster(monster, damage) {
         const idx = monsters.indexOf(monster);
         if (idx >= 0) monsters.splice(idx, 1);
     } else {
-        // brief hit reaction so damage feels registered even without a dedicated hit-react animation
-        monster.root.scaling.scaleInPlace(1.12);
-        setTimeout(() => { if (monster.hp > 0) monster.root.scaling.scaleInPlace(1 / 1.12); }, 120);
+        pulseMonster(monster); // hit reaction so damage feels registered even without a dedicated hit-react animation
     }
 }
 
+const MONSTER_LUNGE_DURATION = 0.5; // seconds
 function updateMonsters(delta) {
     if (!playerMesh || monsters.length === 0) return;
     const nowSec = performance.now() / 1000;
     for (const m of monsters) {
-        // Let an in-progress attack animation finish before resuming normal chase/movement behavior
+        // Let an in-progress attack animation (or fallback lunge) finish before resuming normal chase/movement
         if (m.isAttacking) {
             if (m.attackAnim && m.attackAnim.isPlaying) { m.cullEntry.x = m.root.position.x; m.cullEntry.z = m.root.position.z; continue; }
+            if (m.lungeElapsed !== undefined) {
+                m.lungeElapsed += delta;
+                const t = Math.min(1, m.lungeElapsed / MONSTER_LUNGE_DURATION);
+                const moveT = Math.min(1, t / 0.6); // reaches the target quickly, then holds
+                m.root.position.x = m.lungeStartX + (m.lungeTargetX - m.lungeStartX) * moveT;
+                m.root.position.z = m.lungeStartZ + (m.lungeTargetZ - m.lungeStartZ) * moveT;
+                m.root.position.y = getTerrainHeight(m.root.position.x, m.root.position.z) + Math.sin(t * Math.PI) * 0.35; // hop arc
+                if (!m.lunged && t >= 0.5) { m.lunged = true; pulseMonster(m); takeDamage(MONSTER_ATTACK_DAMAGE); }
+                if (t >= 1) { m.isAttacking = false; m.lungeElapsed = undefined; m.lunged = false; }
+                m.cullEntry.x = m.root.position.x; m.cullEntry.z = m.root.position.z;
+                continue;
+            }
             m.isAttacking = false;
         }
 
@@ -864,7 +893,13 @@ function updateMonsters(delta) {
                         m.attackAnim.start(false, 1.0);
                         setTimeout(() => takeDamage(MONSTER_ATTACK_DAMAGE), 350); // roughly sync damage with the animation's impact
                     } else {
-                        takeDamage(MONSTER_ATTACK_DAMAGE); // no attack clip found in this model - deal damage immediately as before
+                        // No attack clip in this model - lunge toward the player, then use the same "hit" pulse as the attack cue
+                        m.isAttacking = true; m.lungeElapsed = 0; m.lunged = false;
+                        const nx = dx / dist, nz = dz / dist;
+                        const lungeDist = Math.min(Math.max(dist - 0.8, 0), 1.4); // hop forward but don't fully overlap the player
+                        m.lungeStartX = m.root.position.x; m.lungeStartZ = m.root.position.z;
+                        m.lungeTargetX = m.root.position.x + nx * lungeDist;
+                        m.lungeTargetZ = m.root.position.z + nz * lungeDist;
                     }
                 }
             }
@@ -914,7 +949,7 @@ loadAnimalTemplate('monster.glb', 2.2).then(template => {
     monsterTemplate = template;
     const MONSTER_COUNT = 16;
     for (let i = 0; i < MONSTER_COUNT; i++) {
-        const angle = prng() * Math.PI * 2; const dist = 15 + prng() * (FOREST_RADIUS - 25);
+        const angle = monsterRng() * Math.PI * 2; const dist = 15 + monsterRng() * (FOREST_RADIUS - 25);
         spawnMonster(FOREST_CENTER.x + Math.cos(angle) * dist, FOREST_CENTER.z + Math.sin(angle) * dist);
     }
 });
@@ -1022,7 +1057,9 @@ function updateFloatingHPBar(mesh, currentHp, maxHp = MAX_HP) {
     if (!mesh || !mesh.metadata || !mesh.metadata.hpFill) return;
     const pct = Math.max(0, Math.min(1, currentHp / maxHp));
     mesh.metadata.hpFill.scaling.x = pct; mesh.metadata.hpFill.position.x = -(1.45 - (1.45 * pct)) / 2; 
-    mesh.metadata.hpFill.material.emissiveColor = pct < 0.4 ? new BABYLON.Color3(0.9, 0.2, 0.2) : new BABYLON.Color3(0.2, 0.9, 0.2);
+    mesh.metadata.hpFill.material.emissiveColor = mesh.metadata.isMonster
+        ? new BABYLON.Color3(1, 0.55, 0.05)
+        : (pct < 0.4 ? new BABYLON.Color3(0.9, 0.2, 0.2) : new BABYLON.Color3(0.2, 0.9, 0.2));
 }
 
 function takeDamage(amount) {
@@ -1556,20 +1593,33 @@ function applyGraphicsQuality(quality) {
     document.querySelectorAll('.quality-btn').forEach(b => b.classList.toggle('active', b.dataset.quality === quality));
 }
 document.querySelectorAll('.quality-btn').forEach(btn => btn.addEventListener('pointerdown', () => applyGraphicsQuality(btn.dataset.quality)));
-applyGraphicsQuality('med');
+applyGraphicsQuality('low'); // start conservative - low-end/unknown devices get a safe default; the player can raise it in settings once running
 
 // --- FRAME RATE (30/60/120) ---
-let targetFPS = 60;
+let targetFPS = 30; // start conservative alongside Low graphics; the player can raise it once the game is confirmed stable
 document.querySelectorAll('.fps-btn').forEach(btn => btn.addEventListener('pointerdown', () => {
     targetFPS = parseInt(btn.dataset.fps, 10);
     document.querySelectorAll('.fps-btn').forEach(b => b.classList.toggle('active', b === btn));
 }));
 
 // --- MOBILE PERF: periodic distance culling (not every frame, to keep the JS side cheap too) ---
+let gameReadyTimestamp = 0; // set once gameplay actually starts (see checkGameReady below)
+const CULLING_WARMUP_START_RADIUS = 20; // very tight for the first frames after loading finishes
+const CULLING_WARMUP_DURATION = 8; // seconds to smoothly widen back out to the full render distance
+function getEffectiveRenderDistance() {
+    if (!gameReadyTimestamp) return CULLING_WARMUP_START_RADIUS;
+    const elapsed = (performance.now() - gameReadyTimestamp) / 1000;
+    if (elapsed >= CULLING_WARMUP_DURATION) return RENDER_DISTANCE;
+    const t = elapsed / CULLING_WARMUP_DURATION;
+    const eased = t * t * (3 - 2 * t); // smoothstep - gentle ramp, no sudden jump
+    return CULLING_WARMUP_START_RADIUS + (RENDER_DISTANCE - CULLING_WARMUP_START_RADIUS) * eased;
+}
+
 function updateCulling() {
     if (!playerMesh) return;
     const px = playerMesh.position.x, pz = playerMesh.position.z;
-    const rd2 = RENDER_DISTANCE * RENDER_DISTANCE;
+    const effectiveDistance = getEffectiveRenderDistance();
+    const rd2 = effectiveDistance * effectiveDistance;
     for (const t of cullTargets) {
         const dx = t.x - px, dz = t.z - pz;
         const visible = (dx * dx + dz * dz) < rd2;
@@ -1907,6 +1957,7 @@ function checkGameReady() {
     if (environmentReady && scene.isReady()) {
         clearInterval(loadingPoll);
         gameReady = true;
+        gameReadyTimestamp = performance.now();
         if (loadingPercentEl) loadingPercentEl.innerText = '100%';
         if (loadingFillEl) loadingFillEl.style.width = '100%';
         if (loadingScreenEl) { loadingScreenEl.style.opacity = '0'; setTimeout(() => { loadingScreenEl.style.display = 'none'; }, 400); }
